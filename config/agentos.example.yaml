@@ -1,0 +1,68 @@
+# Telegram Agent OS — namunaviy sozlama
+# Nusxa oling: ~/.agentos/agentos.yaml
+# ${VAR} qiymatlari muhit o'zgaruvchilaridan olinadi.
+
+server:
+  host: 127.0.0.1
+  port: 8710
+
+workspace:
+  path: ~/.agentos/workspace
+
+llm:
+  default: main
+  profiles:
+    main:
+      base_url: https://api.openai.com/v1
+      api_key: ${OPENAI_API_KEY}
+      model: gpt-4.1
+      temperature: 0.2
+    local:
+      base_url: http://localhost:11434/v1   # Ollama
+      api_key: ollama
+      model: qwen2.5:14b
+      supports_tools: true
+    # openrouter:
+    #   base_url: https://openrouter.ai/api/v1
+    #   api_key: ${OPENROUTER_API_KEY}
+    #   model: anthropic/claude-sonnet-4
+  roles:
+    planner: main
+    summarizer: main
+    subagent: main
+
+# embeddings:
+#   base_url: http://localhost:11434/v1
+#   api_key: ollama
+#   model: nomic-embed-text
+
+agent:
+  max_steps: 25
+  tool_result_max_chars: 12000
+  language: uz
+
+permissions:
+  modify: auto        # auto | ask
+  overrides: {}
+  #  move_file: ask
+
+telegram:
+  adapter: mock       # mock | telethon
+  # api_id: ${TG_API_ID}
+  # api_hash: ${TG_API_HASH}
+
+skills:
+  paths: []           # qo'shimcha skill papkalari
+
+mcp:
+  servers: {}
+  #  filesystem:
+  #    transport: stdio
+  #    command: npx
+  #    args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/men/Hujjatlar"]
+  #    permission: read
+
+mcp_server:
+  expose: [read, prepare]
+  allow_external: false
+  # token: ${AGENTOS_MCP_TOKEN}

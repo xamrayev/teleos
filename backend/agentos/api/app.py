@@ -1,0 +1,418 @@
+"""REST + SSE API (docs/09-api.md)."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import shutil
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, AsyncIterator, Literal
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from .. import __version__
+from ..agent import RunError
+from ..app import AgentOS
+from ..llm import test_profile
+from ..storage import new_id, now
+from ..tools import ToolContext, ToolError
+from ..workspace import FOLDERS
+
+
+# ------------------------------------------------------------------ sxemalar
+class RunCreate(BaseModel):
+    prompt: str = Field(min_length=1)
+    mode: Literal["ask", "work", "auto"] = "work"
+    context: list[str] = Field(default_factory=list)
+    profile: str | None = None
+
+
+class Decision(BaseModel):
+    note: str | None = None
+
+
+class SendMessage(BaseModel):
+    text: str = Field(min_length=1)
+
+
+class TaskCreate(BaseModel):
+    title: str
+    due: str | None = None
+    urgency: int = 0
+    kind: str | None = None
+    source_chat: str | None = None
+
+
+class TaskPatch(BaseModel):
+    title: str | None = None
+    due: str | None = None
+    urgency: int | None = None
+    status: Literal["open", "done"] | None = None
+
+
+class RuleCreate(BaseModel):
+    text: str
+    title: str | None = None
+    trigger: dict[str, Any] | None = None
+    actions: list[str] | None = None
+
+
+class RulePatch(BaseModel):
+    title: str | None = None
+    text: str | None = None
+    enabled: bool | None = None
+    trigger: dict[str, Any] | None = None
+    actions: list[str] | None = None
+
+
+class ToolCall(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class FileMove(BaseModel):
+    folder: str
+    name: str | None = None
+
+
+def create_app(aos: AgentOS, token: str | None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await aos.start()
+        try:
+            yield
+        finally:
+            await aos.stop()
+
+    app = FastAPI(title="Telegram Agent OS", version=__version__, lifespan=lifespan,
+                  description="Agent, tool'lar, skill'lar, MCP va Telegram workspace API. Hujjat: docs/09-api.md")
+    app.add_middleware(CORSMiddleware, allow_origin_regex=r"^(tauri://localhost|https?://(localhost|127\.0\.0\.1)(:\d+)?)$",
+                       allow_methods=["*"], allow_headers=["*"])
+    app.state.aos = aos
+
+    def auth(authorization: str | None = Header(None), request: Request = None) -> None:  # type: ignore[assignment]
+        if token is None:
+            return
+        supplied = (authorization or "").removeprefix("Bearer ").strip() or request.query_params.get("token", "")
+        if not secrets.compare_digest(supplied, token):
+            raise HTTPException(401, "Token noto'g'ri yoki yo'q")
+
+    def nf(what: str) -> HTTPException:
+        return HTTPException(404, f"{what} topilmadi")
+
+    def ctx() -> ToolContext:
+        return ToolContext(settings=aos.settings, db=aos.db, telegram=aos.telegram, workspace=aos.workspace,
+                           skills=aos.skills, actor="user")
+
+    D = [Depends(auth)]
+
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        return {"ok": True, "version": __version__, "telegram": aos.telegram.name}
+
+    # ---------------------------------------------------------------- runlar
+    @app.post("/v1/runs", dependencies=D, status_code=201)
+    async def create_run(body: RunCreate) -> dict[str, Any]:
+        try:
+            return await aos.runtime.create_run(body.prompt, body.mode, body.context, body.profile)
+        except RunError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/v1/runs", dependencies=D)
+    def list_runs(status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        return aos.runtime.list_runs(status, limit)
+
+    @app.get("/v1/runs/{run_id}", dependencies=D)
+    def get_run(run_id: str) -> dict[str, Any]:
+        try:
+            return aos.runtime.get_run(run_id)
+        except KeyError:
+            raise nf("Run") from None
+
+    @app.get("/v1/runs/{run_id}/events", dependencies=D)
+    async def run_events(run_id: str, request: Request, last_event_id: str | None = Header(None)) -> StreamingResponse:
+        if aos.db.get("runs", run_id) is None:
+            raise nf("Run")
+        after = int(last_event_id or request.query_params.get("after", 0) or 0)
+
+        async def gen() -> AsyncIterator[bytes]:
+            async for ev in aos.runtime.events.subscribe(run_id, after):
+                if await request.is_disconnected():
+                    break
+                payload = json.dumps(ev["data"], ensure_ascii=False, default=str)
+                yield f"id: {ev['id']}\nevent: {ev['type']}\ndata: {payload}\n\n".encode()
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    for action in ("pause", "resume"):
+        def make(action: str = action):
+            async def handler(run_id: str) -> dict[str, Any]:
+                try:
+                    return getattr(aos.runtime, action)(run_id)
+                except KeyError:
+                    raise nf("Run") from None
+                except RunError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+            return handler
+        app.post(f"/v1/runs/{{run_id}}/{action}", dependencies=D)(make())
+
+    @app.post("/v1/runs/{run_id}/cancel", dependencies=D)
+    async def cancel_run(run_id: str) -> dict[str, Any]:
+        try:
+            return await aos.runtime.cancel(run_id)
+        except KeyError:
+            raise nf("Run") from None
+
+    # -------------------------------------------------------------- tasdiqlar
+    @app.get("/v1/approvals", dependencies=D)
+    def list_approvals(status: str = "pending") -> list[dict[str, Any]]:
+        return aos.db.all("SELECT * FROM approvals WHERE status = ? ORDER BY created_at", [status])
+
+    async def _decide(approval_id: str, approve: bool, body: Decision | None) -> dict[str, Any]:
+        try:
+            return await aos.decide_approval(approval_id, approve, body.note if body else None)
+        except KeyError:
+            raise nf("Tasdiq") from None
+        except RunError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/v1/approvals/{approval_id}/approve", dependencies=D)
+    async def approve(approval_id: str, body: Decision | None = None) -> dict[str, Any]:
+        return await _decide(approval_id, True, body)
+
+    @app.post("/v1/approvals/{approval_id}/reject", dependencies=D)
+    async def reject(approval_id: str, body: Decision | None = None) -> dict[str, Any]:
+        return await _decide(approval_id, False, body)
+
+    # --------------------------------------------------------------- telegram
+    @app.get("/v1/chats", dependencies=D)
+    def list_chats() -> list[dict[str, Any]]:
+        return aos.telegram.list_chats(include_secret=True)
+
+    @app.get("/v1/chats/{chat_id}", dependencies=D)
+    def get_chat(chat_id: str) -> dict[str, Any]:
+        chat = aos.telegram.get_chat(chat_id)
+        if chat is None:
+            raise nf("Chat")
+        return chat
+
+    @app.get("/v1/chats/{chat_id}/messages", dependencies=D)
+    def chat_messages(chat_id: str, limit: int = 50, before: str | None = None) -> list[dict[str, Any]]:
+        if aos.telegram.get_chat(chat_id) is None:
+            raise nf("Chat")
+        return aos.telegram.messages(chat_id, limit, before)
+
+    @app.post("/v1/chats/{chat_id}/messages", dependencies=D, status_code=201)
+    async def user_send(chat_id: str, body: SendMessage) -> dict[str, Any]:
+        """Foydalanuvchining o'zi yozgan xabari (UI composer) — tasdiq kerak emas."""
+        chat = aos.telegram.get_chat(chat_id)
+        if chat is None:
+            raise nf("Chat")
+        if chat["type"] == "channel":
+            raise HTTPException(403, "Kanalga yozib bo'lmaydi")
+        return await aos.telegram.send_message(chat_id, body.text)
+
+    # -------------------------------------------------------------- workspace
+    @app.get("/v1/files", dependencies=D)
+    def list_files(folder: str | None = None, q: str | None = None, tag: str | None = None) -> list[dict[str, Any]]:
+        return aos.workspace.list(folder, q, tag)
+
+    @app.get("/v1/folders", dependencies=D)
+    def folders() -> list[dict[str, Any]]:
+        counts = {r["folder"]: r["n"] for r in aos.db.all("SELECT folder, COUNT(*) AS n FROM files GROUP BY folder")}
+        return [{"name": f, "count": counts.get(f, 0)} for f in FOLDERS]
+
+    def _file(file_id: str) -> dict[str, Any]:
+        try:
+            return aos.workspace.get(file_id)
+        except KeyError:
+            raise nf("Fayl") from None
+
+    @app.get("/v1/files/{file_id}", dependencies=D)
+    def get_file(file_id: str) -> dict[str, Any]:
+        return _file(file_id)
+
+    @app.get("/v1/files/{file_id}/content", dependencies=D)
+    def file_content(file_id: str) -> FileResponse:
+        row = _file(file_id)
+        return FileResponse(row["path"], filename=row["name"], media_type=row["mime"] or "application/octet-stream")
+
+    @app.get("/v1/files/{file_id}/text", dependencies=D)
+    def file_text(file_id: str) -> dict[str, Any]:
+        _file(file_id)
+        return {"file_id": file_id, "text": aos.workspace.read_text(file_id)}
+
+    @app.get("/v1/files/{file_id}/versions", dependencies=D)
+    def file_versions(file_id: str) -> list[dict[str, Any]]:
+        _file(file_id)
+        return aos.workspace.versions(file_id)
+
+    @app.post("/v1/files", dependencies=D, status_code=201)
+    async def upload(file: UploadFile = File(...), folder: str = Form("Inbox")) -> dict[str, Any]:
+        if folder not in FOLDERS:
+            raise HTTPException(400, f"Papka: {', '.join(FOLDERS)}")
+        tmp = Path(tempfile.mkdtemp()) / Path(file.filename or "fayl").name
+        with tmp.open("wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+        row = aos.workspace.add(tmp, folder, sender="Siz", move=True)
+        aos.db.audit("user", "upload", row["name"])
+        return row
+
+    @app.post("/v1/files/{file_id}/move", dependencies=D)
+    def move_file(file_id: str, body: FileMove) -> dict[str, Any]:
+        _file(file_id)
+        try:
+            row = aos.workspace.move(file_id, body.folder, body.name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        aos.db.audit("user", "move_file", row["name"], {"to": body.folder})
+        return row
+
+    # ------------------------------------------------------- vazifalar, qoidalar
+    @app.get("/v1/tasks", dependencies=D)
+    def list_tasks(status: str | None = None) -> list[dict[str, Any]]:
+        if status:
+            return aos.db.all("SELECT * FROM tasks WHERE status = ? ORDER BY urgency DESC, created_at", [status])
+        return aos.db.all("SELECT * FROM tasks ORDER BY status DESC, urgency DESC, created_at")
+
+    @app.post("/v1/tasks", dependencies=D, status_code=201)
+    def create_task(body: TaskCreate) -> dict[str, Any]:
+        row = {"id": new_id("t"), **body.model_dump(), "status": "open", "created_at": now()}
+        aos.db.insert("tasks", row)
+        return row
+
+    @app.patch("/v1/tasks/{task_id}", dependencies=D)
+    def patch_task(task_id: str, body: TaskPatch) -> dict[str, Any]:
+        if aos.db.get("tasks", task_id) is None:
+            raise nf("Vazifa")
+        aos.db.update("tasks", task_id, body.model_dump(exclude_none=True))
+        return aos.db.get("tasks", task_id) or {}
+
+    @app.delete("/v1/tasks/{task_id}", dependencies=D, status_code=204)
+    def delete_task(task_id: str) -> None:
+        aos.db.delete("tasks", task_id)
+
+    @app.get("/v1/rules", dependencies=D)
+    def list_rules() -> list[dict[str, Any]]:
+        return aos.db.all("SELECT * FROM rules ORDER BY created_at")
+
+    @app.post("/v1/rules", dependencies=D, status_code=201)
+    async def create_rule(body: RuleCreate) -> dict[str, Any]:
+        """trigger/actions berilmasa — agent `auto` rejimida qoidani gapdan tuzadi (run qaytadi)."""
+        if body.trigger and body.actions:
+            row = {"id": new_id("r"), "title": body.title or body.text[:40], "text": body.text,
+                   "trigger": body.trigger, "actions": body.actions, "enabled": 0, "created_at": now()}
+            aos.db.insert("rules", row)
+            return {"rule": aos.db.get("rules", row["id"])}
+        run = await aos.runtime.create_run(body.text, mode="auto")
+        return {"run": run}
+
+    @app.patch("/v1/rules/{rule_id}", dependencies=D)
+    def patch_rule(rule_id: str, body: RulePatch) -> dict[str, Any]:
+        if aos.db.get("rules", rule_id) is None:
+            raise nf("Qoida")
+        aos.db.update("rules", rule_id, body.model_dump(exclude_none=True))
+        aos.db.audit("user", "update_rule", rule_id, body.model_dump(exclude_none=True))
+        return aos.db.get("rules", rule_id) or {}
+
+    @app.delete("/v1/rules/{rule_id}", dependencies=D, status_code=204)
+    def delete_rule(rule_id: str) -> None:
+        aos.db.delete("rules", rule_id)
+
+    # ------------------------------------------------------------------ tizim
+    @app.get("/v1/tools", dependencies=D)
+    def list_tools() -> list[dict[str, Any]]:
+        return [{**s.describe(), "permission": aos.registry.permission_of(s).value,
+                 "needs_approval": aos.registry.needs_approval(s, aos.settings.permissions.modify,
+                                                               aos.settings.permissions.overrides)}
+                for s in aos.registry.list()]
+
+    @app.post("/v1/tools/{name}/call", dependencies=D)
+    async def call_tool(name: str, body: ToolCall, wait_approval: bool = False) -> dict[str, Any]:
+        try:
+            spec = aos.registry.get(name)
+        except KeyError:
+            raise nf("Tool") from None
+        if aos.registry.needs_approval(spec, aos.settings.permissions.modify, aos.settings.permissions.overrides):
+            if not wait_approval:
+                raise HTTPException(409, {"error": "approval_required",
+                                          "message": "Bu tool tasdiq talab qiladi. ?wait_approval=true bilan chaqiring "
+                                                     "va /v1/approvals orqali tasdiqlang."})
+            if not await aos.request_approval(spec, body.arguments, source="api"):
+                raise HTTPException(403, "Rad etildi yoki muddat o'tdi")
+        try:
+            result = await spec.invoke(ctx(), body.arguments)
+        except ToolError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except TypeError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"result": result}
+
+    @app.get("/v1/skills", dependencies=D)
+    def list_skills() -> dict[str, Any]:
+        return {"skills": [s.summary() for s in aos.skills.list()], "errors": aos.skills.errors}
+
+    @app.get("/v1/skills/{name}", dependencies=D)
+    def get_skill(name: str) -> dict[str, Any]:
+        try:
+            s = aos.skills.get(name)
+        except KeyError:
+            raise nf("Skill") from None
+        return {**s.summary(), "instructions": s.body}
+
+    @app.post("/v1/skills/reload", dependencies=D)
+    def reload_skills() -> dict[str, Any]:
+        aos.skills.reload()
+        return {"count": len(aos.skills.skills), "errors": aos.skills.errors}
+
+    @app.get("/v1/mcp/servers", dependencies=D)
+    def mcp_servers() -> list[dict[str, Any]]:
+        return aos.mcp.describe()
+
+    @app.get("/v1/mcp/servers/{name}/tools", dependencies=D)
+    def mcp_tools(name: str) -> list[dict[str, Any]]:
+        if name not in aos.mcp.servers:
+            raise nf("MCP server")
+        return aos.mcp.servers[name].tools
+
+    @app.post("/v1/mcp/servers/{name}/{action}", dependencies=D)
+    async def mcp_toggle(name: str, action: Literal["enable", "disable", "reconnect"]) -> dict[str, Any]:
+        if name not in aos.mcp.servers:
+            raise nf("MCP server")
+        fn = {"enable": aos.mcp.enable, "disable": aos.mcp.disable, "reconnect": aos.mcp.connect}[action]
+        await fn(name)
+        return next(s for s in aos.mcp.describe() if s["name"] == name)
+
+    @app.get("/v1/providers", dependencies=D)
+    def providers() -> dict[str, Any]:
+        llm = aos.settings.llm
+        return {"default": llm.default, "roles": llm.roles,
+                "profiles": {n: {"base_url": p.base_url, "model": p.model, "supports_tools": p.supports_tools}
+                             for n, p in llm.profiles.items()}}
+
+    @app.post("/v1/providers/{name}/test", dependencies=D)
+    async def provider_test(name: str) -> dict[str, Any]:
+        if name not in aos.settings.llm.profiles:
+            raise nf("Profil")
+        return await test_profile(aos.settings.llm.profiles[name])
+
+    @app.get("/v1/stats/overview", dependencies=D)
+    async def stats() -> dict[str, Any]:
+        return await aos.registry.call("stats_overview", ctx())
+
+    @app.get("/v1/stats/usage", dependencies=D)
+    def usage(days: int = 30) -> list[dict[str, Any]]:
+        return aos.db.all("SELECT substr(ts, 1, 10) AS day, profile, model, SUM(prompt_tokens) AS prompt_tokens, "
+                          "SUM(completion_tokens) AS completion_tokens, COUNT(*) AS calls FROM llm_usage "
+                          "WHERE ts >= date('now', ?) GROUP BY day, profile, model ORDER BY day", [f"-{days} days"])
+
+    @app.get("/v1/audit", dependencies=D)
+    def audit(limit: int = 100) -> list[dict[str, Any]]:
+        return aos.db.all("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", [limit])
+
+    return app

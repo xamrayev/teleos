@@ -1,0 +1,13 @@
+{
+  "name": "@agentos/sdk",
+  "version": "0.1.0",
+  "description": "Telegram Agent OS uchun TypeScript SDK (REST + SSE)",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist"],
+  "scripts": { "build": "tsc -p tsconfig.json", "prepare": "npm run build" },
+  "devDependencies": { "typescript": "^5.6.3" },
+  "license": "MIT"
+}
