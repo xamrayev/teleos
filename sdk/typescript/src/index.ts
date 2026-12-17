@@ -201,6 +201,9 @@ export class AgentOS {
     content: (id: string, signal?: AbortSignal) => this.blob(`/v1/workspace/files/${encodeURIComponent(id)}/content`, signal),
     /** Tizim ilovasida ochish uchun qisqa muddatli imzolangan havola. */
     contentUrl: (id: string) => this.signedUrl(`/v1/workspace/files/${encodeURIComponent(id)}/content`),
+    /** Faylni joyida, kompyuterdagi ilovada ochadi (reveal — Finder'da ko'rsatadi). */
+    open: (id: string, reveal = false) =>
+      this.request<{ opened: string }>('POST', `/v1/workspace/files/${encodeURIComponent(id)}/open`, { query: { reveal } }),
   };
 
   /** Agent qaysi model bilan ishlayotgani (kalitlarsiz). */
@@ -216,6 +219,9 @@ export class AgentOS {
     content: (id: string, signal?: AbortSignal) => this.blob(`/v1/files/${encodeURIComponent(id)}/content`, signal),
     /** Tizim ilovasida ochish uchun: faqat shu faylga, qisqa muddat amal qiladigan imzolangan havola. */
     contentUrl: (id: string) => this.signedUrl(`/v1/files/${encodeURIComponent(id)}/content`),
+    /** Faylni Workspace papkasidan, kompyuterdagi ilovada ochadi (reveal — Finder'da ko'rsatadi). */
+    open: (id: string, reveal = false) =>
+      this.request<{ opened: string }>('POST', `/v1/files/${encodeURIComponent(id)}/open`, { query: { reveal } }),
     upload: (file: Blob, name: string, folder = 'Inbox') => {
       const fd = new FormData();
       fd.append('file', file, name);

@@ -198,25 +198,65 @@ class LinkedFolders:
                 self.scan(r["id"])
 
     # ------------------------------------------------------------ qidiruv va o'qish
+    def scope(self, folder: str) -> tuple[dict[str, Any], str]:
+        """Papkani nomi, id, to'liq yo'li yoki «Papka/ichki/qism» orqali topadi → (papka, ichki yo'l prefiksi)."""
+        ref = (folder or "").strip().rstrip("/")
+        try:
+            return self.get(ref), ""
+        except KeyError:
+            pass
+        rows = [r for r in self.list() if r["enabled"]]
+        if ref.startswith(("/", "~")):  # to'liq yo'l: qaysi bog'langan papka ichida ekanini topamiz
+            target = Path(ref).expanduser().resolve()
+            for r in rows:
+                root = Path(r["path"]).resolve()
+                if target == root or target.is_relative_to(root):
+                    return r, "" if target == root else str(target.relative_to(root))
+        elif "/" in ref:
+            head, rel = ref.split("/", 1)
+            for r in rows:
+                if r["name"].lower() == head.lower():
+                    return r, rel.strip("/")
+        names = ", ".join(f"«{r['name']}»" for r in rows) or "yo'q"
+        raise KeyError(f"Bog'langan papka topilmadi: {folder}. Mavjud papkalar: {names}. "
+                       "Mavzu yoki tavsifni folder emas, query'ga yozing")
+
     def search(self, query: str | None = None, folder: str | None = None, ext: str | None = None,
                limit: int = 50) -> list[dict[str, Any]]:
-        sql = ("SELECT f.*, d.name AS folder, d.path AS root FROM linked_files f "
-               "JOIN linked_folders d ON d.id = f.folder_id WHERE d.enabled = 1")
+        return self.search_ranked(query, folder, ext, limit)[0]
+
+    def search_ranked(self, query: str | None = None, folder: str | None = None, ext: str | None = None,
+                      limit: int = 50) -> tuple[list[dict[str, Any]], int]:
+        """→ (eng mos fayllar, jami mos kelganlar soni). Nomida so'zlar ko'p uchraganlar birinchi, keyin yangilari."""
+        where = " WHERE d.enabled = 1"
         params: list[Any] = []
         if folder:
-            d = self.get(folder)
-            sql += " AND d.id = ?"
+            d, prefix = self.scope(folder)
+            where += " AND d.id = ?"
             params.append(d["id"])
+            if prefix:
+                where += " AND (f.rel_path = ? OR substr(f.rel_path, 1, ?) = ?)"
+                params += [prefix, len(prefix) + 1, prefix + "/"]
         if ext:
-            sql += " AND f.ext = ?"
+            where += " AND f.ext = ?"
             params.append(ext.lower().lstrip("."))
-        for word in (query or "").split():
-            variants = {word.lower(), to_latin(word)}
-            sql += " AND (" + " OR ".join("f.search LIKE ?" for _ in variants) + ")"
+        words = [w for w in (query or "").split() if w]
+        keys = []
+        for word in words:
+            variants = sorted({word.lower(), to_latin(word)})
+            keys.append(variants)
+            where += " AND (" + " OR ".join("f.search LIKE ?" for _ in variants) + ")"
             params += [f"%{v}%" for v in variants]
-        sql += " ORDER BY f.mtime DESC LIMIT ?"
-        params.append(max(1, min(limit, 1000)))
-        return self.db.all(sql, params)
+        base = " FROM linked_files f JOIN linked_folders d ON d.id = f.folder_id" + where
+        total = self.db.one("SELECT COUNT(*) AS n" + base, params)["n"]
+        rows = self.db.all("SELECT f.*, d.name AS folder, d.path AS root" + base +
+                           " ORDER BY f.mtime DESC LIMIT 2000", params)
+        if keys:
+            def score(r: dict[str, Any]) -> int:
+                name = search_key(r["name"])
+                return sum(any(v in name for v in variants) for variants in keys)
+            rows.sort(key=score, reverse=True)  # barqaror: teng ballilar ichida yangisi oldinda qoladi
+        return rows[: max(1, min(limit, 1000))], total
 
     def file(self, ref: str) -> tuple[dict[str, Any], Path]:
         """`lfile_…` id yoki «Papka/ichki/yo'l.docx» → (qator, haqiqiy yo'l). Papka tashqarisiga chiqib bo'lmaydi."""

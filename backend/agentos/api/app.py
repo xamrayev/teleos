@@ -30,6 +30,7 @@ from ..telegram import LoginError
 from ..tools import ToolContext, ToolError
 from ..workspace import FOLDERS, docs
 from ..workspace.linked import LinkError
+from ..workspace import opener
 
 
 # ------------------------------------------------------------------ sxemalar
@@ -508,6 +509,21 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
         from ..workspace.linked import guess_mime
         return FileResponse(str(path), filename=row["name"], media_type=guess_mime(path))
 
+    def _open(path: Path, name: str, reveal: bool) -> dict[str, Any]:
+        try:
+            opener.open_local(path, reveal)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from None
+        except OSError as exc:
+            raise HTTPException(500, f"Faylni ochib bo'lmadi: {exc}") from None
+        return {"opened": name, "reveal": reveal}
+
+    @app.post("/v1/workspace/files/{file_id}/open", dependencies=D)
+    def linked_open(file_id: str, reveal: bool = False) -> dict[str, Any]:
+        """Bog'langan papkadagi faylni joyida, tizim ilovasida ochadi (nusxa olinmaydi)."""
+        row, path = _lf(lambda: linked.file(file_id))
+        return _open(path, row["name"], reveal)
+
     @app.get("/v1/workspace/search", dependencies=D)
     def linked_search(q: str | None = None, folder: str | None = None, ext: str | None = None,
                       limit: int = 50) -> list[dict[str, Any]]:
@@ -553,6 +569,12 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
     def file_content(file_id: str) -> FileResponse:
         row = _file(file_id)
         return FileResponse(row["path"], filename=row["name"], media_type=row["mime"] or "application/octet-stream")
+
+    @app.post("/v1/files/{file_id}/open", dependencies=D)
+    def file_open(file_id: str, reveal: bool = False) -> dict[str, Any]:
+        """Workspace faylini o'z papkasidan tizim ilovasida ochadi (brauzer orqali qayta yuklanmaydi)."""
+        row = _file(file_id)
+        return _open(Path(row["path"]), row["name"], reveal)
 
     @app.get("/v1/files/{file_id}/text", dependencies=D)
     def file_text(file_id: str) -> dict[str, Any]:

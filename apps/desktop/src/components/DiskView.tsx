@@ -1,7 +1,7 @@
 // Disk — Workspace: kompyuterdan bog'langan papkalar, ulardagi fayllar va oldindan ko'rish.
 // Fayllar joyida qoladi: ilova ularni ko'chirmaydi va o'zgartirmaydi. Agent shu papkalardan qidiradi va o'qiydi.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Bot, ExternalLink, FileText, Folder, FolderPlus, HardDrive, Pencil, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
+import { Bot, ExternalLink, FileText, Folder, FolderOpen, FolderPlus, HardDrive, Pencil, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
 import { APIError, type LinkedFile, type LinkedFolder } from '@agentos/sdk';
 import { useStore } from '../state/store';
 import { shortTime, size } from '../util';
@@ -155,7 +155,8 @@ export function DiskView() {
                   <div><b>{file.name}</b><small className="mono">{file.folder}/{file.rel_path}</small><small>{size(file.size)} · o‘zgartirilgan {shortTime(file.mtime)}</small></div>
                 </div>
                 <div className="pv-actions">
-                  <button className="btn-ghost sm" onClick={() => { api.workspace.contentUrl(file.id).then(async (u) => { if (isTauri()) { const { openUrl } = await import('@tauri-apps/plugin-opener'); await openUrl(u); } else window.open(u, '_blank', 'noopener'); }, (e) => setErr(msg(e))); }}><ExternalLink size={13} /> Ochish</button>
+                  <button className="btn-ghost sm" title="Kompyuterdagi ilovada, joyida ochish" onClick={() => { api.workspace.open(file.id).catch((e) => setErr(msg(e))); }}><ExternalLink size={13} /> Ochish</button>
+                  <button className="btn-ghost sm" title="Finder’da ko‘rsatish" onClick={() => { api.workspace.open(file.id, true).catch((e) => setErr(msg(e))); }}><FolderOpen size={13} /> Papkada</button>
                   <button className="btn-ghost sm" onClick={() => void act.ask(`Workspace’dagi «${file.folder}/${file.rel_path}» faylini o‘qi va qisqa xulosa qil: asosiy mazmun, muddatlar, kimga tegishli.`, { mode: 'ask' })}><Bot size={13} /> Agentga berish</button>
                   {activeChat && (
                     <button className="btn-primary sm" title={`«${activeChat.title}» chatiga yuborish`} disabled={busy === 'send'} onClick={async () => {

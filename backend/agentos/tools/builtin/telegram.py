@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ...workspace.store import sha256_of
 from ..registry import Permission, ToolContext, ToolError, tool
 
 
@@ -164,23 +165,51 @@ def _send_preview(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         prev["text"] = args["text"]
     if "file_id" in args:
         try:
-            f = ctx.workspace.find(str(args["file_id"]))
-        except KeyError:
+            f = _locate(ctx, str(args["file_id"]))[0]
+        except ToolError:
             f = {}
         prev["file"] = f.get("name", args["file_id"])
         prev["caption"] = args.get("caption")
     return prev
 
 
-def _file_for_send(ctx: ToolContext, ref: str) -> dict[str, Any]:
+def _locate(ctx: ToolContext, ref: str) -> tuple[dict[str, Any], Path | None]:
+    """Yuboriladigan faylni topadi: agent Workspace'i (f_…, «Papka/nom», nom) yoki bog'langan papka (lfile_…,
+    «Kafedra/ichki/yo'l.docx»). Ikkinchi qiymat — bog'langan papkadagi asl yo'l (hali import qilinmagan)."""
     try:
         f = ctx.workspace.find(ref)
+        if Path(f["path"]).is_file():
+            return f, None
+        missing = f
     except KeyError:
-        raise ToolError(f"Fayl topilmadi: {ref}. Workspace'dagi file_id (f_...) ni bering — list_files yoki "
-                        "import_workspace_file natijasidan.") from None
-    if not Path(f["path"]).is_file():
-        raise ToolError(f"«{f['name']}» diskda yo'q (o'chirilgan yoki ko'chirilgan).")
-    return f
+        missing = None
+    try:
+        row, path = ctx.workspace.linked.file(ref)
+        return {"id": row["id"], "name": row["name"], "path": str(path)}, path
+    except KeyError as exc:
+        if missing is not None:
+            raise ToolError(f"«{missing['name']}» diskda yo'q (o'chirilgan yoki ko'chirilgan).") from None
+        if ref.startswith("lfile_"):
+            raise ToolError(str(exc).strip("'\"")) from None
+    raise ToolError(f"Fayl topilmadi: {ref}. file_id sifatida list_files bergan f_… yoki search_workspace "
+                    "bergan lfile_… id'ni bering.")
+
+
+def _file_for_send(ctx: ToolContext, ref: str) -> dict[str, Any]:
+    """Yuborishdan oldin: bog'langan papkadagi fayl bo'lsa, avval nusxasini Workspace'ga oladi (asl joyida qoladi).
+    Aynan shu fayl oldin import qilingan bo'lsa, o'sha nusxa qayta ishlatiladi."""
+    f, linked_path = _locate(ctx, ref)
+    if linked_path is None:
+        return f
+    digest = sha256_of(linked_path)
+    same = ctx.db.one("SELECT * FROM files WHERE sha256 = ? AND name = ? AND folder != 'Archive' "
+                      "ORDER BY created_at DESC LIMIT 1", [digest, linked_path.name])
+    if same is not None and Path(same["path"]).is_file():
+        return same
+    try:
+        return ctx.workspace.add(linked_path, "Inbox", tag="ok")
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 def _check_send(ctx: ToolContext, args: dict[str, Any]) -> None:
@@ -188,7 +217,7 @@ def _check_send(ctx: ToolContext, args: dict[str, Any]) -> None:
     if chat["type"] == "channel":
         raise ToolError("Kanalga yozib bo'lmaydi")
     if "file_id" in args:
-        _file_for_send(ctx, str(args["file_id"]))
+        _locate(ctx, str(args["file_id"]))  # tasdiqdan oldin: faqat tekshiradi, hech narsa nusxalamaydi
     elif not str(args.get("text") or "").strip():
         raise ToolError("Bo'sh xabar yuborilmaydi")
 
@@ -206,7 +235,8 @@ async def send_message(ctx: ToolContext, chat_id: str, text: str, topic_id: int 
 
 @tool(Permission.EXTERNAL, tags=["telegram", "files"], preview=_send_preview, check=_check_send)
 async def send_file(ctx: ToolContext, chat_id: str, file_id: str, caption: str | None = None) -> dict[str, Any]:
-    """Workspace'dagi faylni Telegram chatiga yuboradi (file_id: f_... yoki «Papka/nom»). Faqat tasdiqdan keyin."""
+    """Faylni Telegram chatiga yuboradi. file_id: Workspace'dagi f_… / «Papka/nom» yoki bog'langan papkadagi
+    lfile_… (search_workspace natijasi) — import_workspace_file shart emas. Faqat tasdiqdan keyin."""
     _check_send(ctx, {"chat_id": chat_id, "file_id": file_id})
     chat = _check_chat(ctx, chat_id)
     f = _file_for_send(ctx, file_id)

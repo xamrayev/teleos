@@ -42,6 +42,11 @@ def summarize(tool: str, args: dict[str, Any], result: Any) -> str:
         if not items:
             return "Chat topilmadi"
         return f"{total} ta chat · {_clip(_names(items, 'title'), 90)}"
+    if isinstance(result, dict) and isinstance(result.get("files"), list) and "total" in result:  # search_workspace
+        items, total = result["files"], result["total"]
+        if not items:
+            return "Fayl topilmadi"
+        return f"{total} ta fayl · {_clip(_names(items, 'path'), 90)}"
     if isinstance(result, list):
         n = len(result)
         noun = NOUN.get(tool, "natija")

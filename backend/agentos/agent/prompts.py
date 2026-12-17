@@ -34,6 +34,7 @@ Kontekst (agent ko'radigan chatlar): {context}
 {recent}
 Workspace (foydalanuvchi kompyuteridagi bog'langan papkalar): {workspace}
 Hujjat so'ralsa, chatlardan tashqari shu papkalardan ham qidiring (search_workspace, read_workspace_file).
+Papkadagi faylni yuborish uchun send_file'ga search_workspace bergan lfile_… id'ni to'g'ridan-to'g'ri bering.
 
 Mavjud skill'lar:
 {skills}

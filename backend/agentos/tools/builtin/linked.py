@@ -23,17 +23,26 @@ def list_workspace_folders(ctx: ToolContext) -> list[dict[str, Any]]:
              "scanned_at": r["scanned_at"]} for r in ctx.workspace.linked.list() if r["enabled"]]
 
 
+def _short(r: dict[str, Any]) -> dict[str, Any]:
+    return {"id": r["id"], "path": f"{r['folder']}/{r['rel_path']}", "kb": max(1, round((r["size"] or 0) / 1024)),
+            "modified": str(r["mtime"] or "")[:10]}
+
+
 @tool(Permission.READ, tags=["files", "workspace"])
 def search_workspace(ctx: ToolContext, query: str | None = None, folder: str | None = None, ext: str | None = None,
-                     limit: int = 30) -> list[dict[str, Any]]:
+                     limit: int = 15) -> dict[str, Any]:
     """Bog'langan papkalardan fayl qidiradi (nom va ichki yo'l bo'yicha; lotin/kirill farqi yo'q).
-    query — so'zlar (hammasi bo'lishi kerak); folder — papka nomi; ext — kengaytma (docx, pdf, xlsx...).
-    Eng yangi o'zgartirilganlar birinchi."""
+    query — so'zlar (hammasi bo'lishi kerak, 1–3 ta asosiy so'z yetarli); folder — papka nomi, to'liq yo'li yoki
+    «Papka/ichki/qism»; ext — kengaytma (docx, pdf, xlsx...). Nomiga eng mos va yangilari birinchi.
+    total > files bo'lsa so'rovni aniqlashtiring; bir xil qidiruvni takrorlamang."""
     try:
-        rows = ctx.workspace.linked.search(query, folder, ext, limit)
+        rows, total = ctx.workspace.linked.search_ranked(query, folder, ext, max(1, min(limit, 50)))
     except KeyError as exc:
-        raise ToolError(str(exc)) from exc
-    return [_out(r) for r in rows]
+        raise ToolError(str(exc).strip("'\"")) from exc
+    out: dict[str, Any] = {"total": total, "files": [_short(r) for r in rows]}
+    if total > len(rows):
+        out["note"] = f"Yana {total - len(rows)} ta bor — query/ext/folder bilan toraytiring"
+    return out
 
 
 @tool(Permission.READ, tags=["files", "workspace"])

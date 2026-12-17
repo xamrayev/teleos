@@ -52,8 +52,9 @@ async def test_link_scan_search_read(make_os, kafedra):
     assert names == {"2026/Yuklama/Юклама_шаблон.txt", "Hisobot.md"}
 
     c = ctx(aos)
-    hits = await aos.registry.call("search_workspace", c, {"query": "yuklama shablon"})  # lotin → kirill nom
-    assert [h["name"] for h in hits] == ["Юклама_шаблон.txt"]
+    res = await aos.registry.call("search_workspace", c, {"query": "yuklama shablon"})  # lotin → kirill nom
+    hits = res["files"]
+    assert res["total"] == 1 and [h["path"] for h in hits] == ["Kafedra/2026/Yuklama/Юклама_шаблон.txt"]
     doc = await aos.registry.call("read_workspace_file", c, {"file": hits[0]["id"]})
     assert "soatlar jadvali" in doc["text"]
     assert c.sources and c.sources[0]["file_name"] == "Юклама_шаблон.txt"
@@ -66,10 +67,56 @@ async def test_link_scan_search_read(make_os, kafedra):
 
     # o'chirilgan papka agentga ko'rinmaydi
     lf.update(row["id"], enabled=False)
-    assert await aos.registry.call("search_workspace", c, {"query": "hisobot"}) == []
+    assert await aos.registry.call("search_workspace", c, {"query": "hisobot"}) == {"total": 0, "files": []}
     with pytest.raises(ToolError):
         await aos.registry.call("read_workspace_file", c, {"file": "Kafedra/Hisobot.md"})
     assert "Kafedra" not in str(await aos.registry.call("list_workspace_folders", c, {}))
+
+
+async def test_search_is_compact_and_accepts_paths(make_os, kafedra):
+    aos = make_os()
+    aos.workspace.linked.link(str(kafedra))
+    for i in range(5):
+        (kafedra / "2026" / f"reja_{i}.txt").write_text("x", "utf-8")
+    (kafedra / "eski_reja_arxiv.txt").write_text("x", "utf-8")
+    aos.workspace.linked.scan_all()
+    c = ctx(aos)
+    res = await aos.registry.call("search_workspace", c, {"query": "reja", "limit": 3})
+    assert res["total"] == 6 and len(res["files"]) == 3 and "Yana 3 ta" in res["note"]
+    assert set(res["files"][0]) == {"id", "path", "kb", "modified"}  # ixcham: ortiqcha maydon yo'q
+    # papka: to'liq yo'l, «Papka/ichki» va ichki papkaning to'liq yo'li
+    for folder in [str(kafedra), "Kafedra/2026", str(kafedra / "2026")]:
+        r = await aos.registry.call("search_workspace", c, {"query": "reja", "folder": folder})
+        assert r["total"] == (6 if folder == str(kafedra) else 5), folder
+    # nom ichidagi moslik oldinda: «Yuklama» papka nomida ham bor, lekin fayl nomida bo'lgani birinchi
+    r = await aos.registry.call("search_workspace", c, {"query": "yuklama"})
+    assert r["files"][0]["path"].endswith("Юклама_шаблон.txt")
+    with pytest.raises(ToolError, match="Mavjud papkalar: «Kafedra»"):
+        await aos.registry.call("search_workspace", c, {"query": "reja", "folder": "2026-2027 o'quv rejalari PDF"})
+
+
+async def test_send_file_accepts_linked_id(make_os, kafedra):
+    """send_file lfile_… ni o'zi import qiladi; tasdiqdan oldingi tekshiruv hech narsa nusxalamaydi."""
+    from agentos.tools.builtin.telegram import _check_send
+
+    aos = make_os()
+    aos.workspace.linked.link(str(kafedra))
+    c = ctx(aos)
+    lid = (await aos.registry.call("search_workspace", c, {"query": "hisobot"}))["files"][0]["id"]
+    assert lid.startswith("lfile_")
+    before = aos.db.one("SELECT COUNT(*) AS n FROM files")["n"]
+    _check_send(c, {"chat_id": "rahimova", "file_id": lid})
+    assert aos.db.one("SELECT COUNT(*) AS n FROM files")["n"] == before
+    with pytest.raises(ToolError, match="topilmadi"):
+        _check_send(c, {"chat_id": "rahimova", "file_id": "lfile_yoq"})
+
+    for _ in range(2):  # ikkinchi marta o'sha nusxa qayta ishlatiladi
+        out = await aos.registry.call("send_file", c, {"chat_id": "rahimova", "file_id": lid})
+        assert out["status"] == "yuborildi" and out["file"] == "Hisobot.md"
+    assert aos.db.one("SELECT COUNT(*) AS n FROM files")["n"] == before + 1
+    assert len(aos.telegram.sent) == 2 and (kafedra / "Hisobot.md").exists()
+    by_path = await aos.registry.call("send_file", c, {"chat_id": "rahimova", "file_id": "Kafedra/Hisobot.md"})
+    assert by_path["file"] == "Hisobot.md"
 
 
 async def test_boundaries(make_os, kafedra, tmp_path):
@@ -146,3 +193,44 @@ async def test_linked_file_text_content_and_agent_info(make_os, kafedra):
     assert (await c.get("/v1/workspace/files/nope/text")).status_code == 404
     info = (await c.get("/v1/agent/info")).json()
     assert info["tools"] > 20 and "api_key" not in json.dumps(info)
+
+
+async def test_open_file_in_place(make_os, kafedra, monkeypatch):
+    """«Ochish» faylni joyida tizim ilovasida ochadi — brauzer orqali «Yuklanmalar»ga nusxa tushmaydi."""
+    from agentos.workspace import opener
+
+    opened: list[tuple[Path, bool]] = []
+    monkeypatch.setattr(opener, "open_local", lambda path, reveal=False: opened.append((Path(path), reveal)))
+    aos = make_os()
+    aos.workspace.linked.link(str(kafedra))
+    lid = aos.workspace.linked.search("hisobot")[0]["id"]
+    own = aos.workspace.add(kafedra / "Hisobot.md", "Inbox")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(aos, TOKEN)), base_url="http://t",
+                                 headers={"Authorization": f"Bearer {TOKEN}"}) as c:
+        r = await c.post(f"/v1/workspace/files/{lid}/open")
+        assert r.status_code == 200 and r.json()["opened"] == "Hisobot.md"
+        r = await c.post(f"/v1/files/{own['id']}/open", params={"reveal": True})
+        assert r.status_code == 200
+        assert (await c.post("/v1/files/f_yoq/open")).status_code == 404
+    assert opened == [((kafedra / "Hisobot.md").resolve(), False), (Path(own["path"]), True)]
+    nobody = httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(aos, TOKEN)), base_url="http://t")
+    assert (await nobody.post(f"/v1/files/{own['id']}/open")).status_code == 401
+
+
+def test_open_local_runs_without_shell(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from agentos.workspace import opener
+
+    calls = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    f = tmp_path / "a b; rm -rf ~.docx"
+    f.write_text("x", "utf-8")
+    opener.open_local(f)
+    opener.open_local(f, reveal=True)
+    assert calls[0][0] == ["open", str(f.resolve())] and calls[1][0] == ["open", "-R", str(f.resolve())]
+    assert not calls[0][1].get("shell")
+    with pytest.raises(FileNotFoundError):
+        opener.open_local(tmp_path / "yoq.docx")

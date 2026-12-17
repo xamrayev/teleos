@@ -184,14 +184,6 @@ export function saveConn(c: Conn | null) {
   else localStorage.removeItem(CONN_KEY);
 }
 
-/** Tauri ilovasida — tizim brauzeri/ilovasi orqali, brauzerda — yangi oynada. */
-async function openExternal(url: string) {
-  if ('__TAURI_INTERNALS__' in window) {
-    const { openUrl } = await import('@tauri-apps/plugin-opener');
-    await openUrl(url);
-  } else window.open(url, '_blank', 'noopener');
-}
-
 const errText = (e: unknown) => (e instanceof APIError ? (typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail)) : e instanceof Error ? e.message : String(e));
 
 // --------------------------------------------------------------- amallar
@@ -462,7 +454,7 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
         d({ type: 'messages', key: msgKey(m.chat_id, sRef.current.topics[m.chat_id] ? topic : undefined), messages: await api.chats.messages(m.chat_id, { limit: 80, topic_id: sRef.current.topics[m.chat_id] ? topic : undefined }) });
       } catch (e) { fail(e); }
     },
-    openFile: (fileId) => { api.files.contentUrl(fileId).then(openExternal, fail); },
+    openFile: (fileId) => { api.files.open(fileId).catch(fail); }, // Workspace papkasidan joyida — brauzer orqali qayta yuklanmaydi
     addCtx: (chatId) => {
       const st = sRef.current;
       const chat = st.chats.find((c) => c.id === chatId);
