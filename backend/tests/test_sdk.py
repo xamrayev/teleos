@@ -33,7 +33,7 @@ async def test_async_sdk_end_to_end(sdk):
     types = [ev.type async for ev in c.runs.stream(run["id"])]
     assert types[0] == "run.created" and types[-1] == "run.finished"
     assert (await c.runs.get(run["id"]))["status"] == "done"
-    assert len(await c.skills.list()) == 9
+    assert len(await c.skills.list()) == 10
     assert "{{ kafedra }}" in await c.files.text((await c.files.list(folder="Templates"))[0]["id"])
     assert await c.tools.call("search_messages", {"query": "yuklama"})
     t = await c.tasks.create("A", urgency=2)

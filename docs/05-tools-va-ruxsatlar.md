@@ -53,14 +53,18 @@ Dekorator funksiya imzosi va docstring'dan JSON sxemani avtomatik yasaydi. `ctx`
 ### Workspace va hujjatlar
 | Tool | Daraja | Vazifasi |
 |---|---|---|
-| `list_files` | read | Papka, teg va qidiruv bo'yicha ro'yxat |
-| `read_document` | read | DOCX/XLSX/PDF/TXT matnini olish |
-| `compare_documents` | read | Ikki versiya orasidagi farq |
-| `file_versions` | read | Faylning versiyalar tarixi |
-| `template_fields` | read | DOCX shablondagi maydonlar |
+| `list_files` | read | Papka, teg va nom bo'yicha ro'yxat |
+| `search_documents` | read | Hujjatlar **ichidan** qidirish (FTS5): mos parcha bilan |
+| `read_document` | read | DOCX/XLSX/PPTX/PDF/TXT matnini olish |
+| `find_versions` | read | Bir hujjatning boshqa versiyalarini aniqlash: nom («_v2», «(1)», «final») va matn o'xshashligi |
+| `compare_documents` | read | Solishtirish: matn — abzaslar va so'zlar (`[-eski-] {+yangi+}`); jadval — qator kaliti bo'yicha (`Algoritmlar · Soat: 160 → 148`) |
+| `file_versions` | read | Faylning saqlangan versiyalar tarixi |
+| `template_fields` | read | DOCX yoki XLSX shablondagi maydonlar |
+| `suggest_sorting` | read | Inbox'dagi har fayl uchun papka taklifi (sabab, ishonch; nusxalar → Archive) |
 | `create_document` | prepare | Yangi DOCX (`Generated/`); `based_on` — yangi versiya |
 | `create_spreadsheet` | prepare | Yangi XLSX (`Generated/`) |
-| `fill_template` | prepare | DOCX shablonni to'ldirish (docxtpl, Jinja2) |
+| `fill_template` | prepare | DOCX (docxtpl, Jinja2) yoki XLSX (`{{ maydon }}` kataklar) shablonni to'ldirish |
+| `link_version` | prepare | Faylni boshqa hujjatning yangi versiyasi deb belgilash (tarixga yoziladi) |
 | `move_file` | modify | Papkaga ko'chirish yoki nomlash |
 | `archive_file` | modify | `Archive/` ga o'tkazish |
 

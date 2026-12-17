@@ -66,7 +66,10 @@ Maxfiy va indeksdan chiqarilgan chatlardan avtomatik yuklab olinmaydi.
 |---|---|
 | GET | `/v1/folders` — papkalar va fayl soni |
 | GET | `/v1/files?folder=&q=&tag=` |
-| GET | `/v1/files/{id}` · `/content` (fayl) · `/text` (Markdown matn) · `/versions` |
+| GET | `/v1/files/search?q=&folder=` — nomi va ichidagi matn bo'yicha (har natijada `snippet`, mos so'z «...» ichida) |
+| GET | `/v1/files/{id}` · `/content` (fayl) · `/text` (Markdown matn) · `/versions` · `/related` (topilgan versiyalar) |
+| GET | `/v1/files/compare?old=&new=` — solishtirish (`kind: text|sheet|same`, `changes`) |
+| GET | `/v1/files/sort-plan?folder=Inbox` — saralash taklifi |
 | POST | `/v1/files` (multipart yuklash) · `/v1/files/{id}/move` |
 
 ### Vazifalar va qoidalar

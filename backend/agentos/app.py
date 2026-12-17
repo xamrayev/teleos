@@ -31,7 +31,8 @@ class AgentOS:
         settings.home.mkdir(parents=True, exist_ok=True)
         settings.home.chmod(0o700)  # baza, sessiya va kesh — faqat egasi uchun
         self.db = db or Database(settings.db_path)
-        self.workspace = Workspace(settings.workspace_path, self.db, settings.home)
+        self.workspace = Workspace(settings.workspace_path, self.db, settings.home,
+                                   background_index=settings.workspace.background_index)
         self.telegram = telegram or self._make_telegram()
         skill_paths = [settings.home / "skills", settings.workspace_path / "Templates" / "skills",
                        *map(Path, settings.skills.paths), BUILTIN_SKILLS]
@@ -45,6 +46,7 @@ class AgentOS:
             self.telegram.on_media = self.fetch_attachment  # type: ignore[attr-defined]
         self._direct_approvals: dict[str, asyncio.Future[bool]] = {}
         self.runtime.recover()
+        self.workspace.reindex_missing()  # eski bazalar: hujjatlar ichidan qidirish uchun indeks
 
     @classmethod
     def from_config(cls, path: str | Path | None = None, home: str | Path | None = None, **kw: Any) -> "AgentOS":

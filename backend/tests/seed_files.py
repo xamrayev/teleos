@@ -77,6 +77,8 @@ def seed_files(ws: Workspace) -> dict[str, str]:
 
     add("Shablon_yuklama_2026.docx", "Templates", "Rahimova D.", "kafedra", maker=_docx_template)
     add("Yuklama_2026-27_v2.xlsx", "Documents", "O'quv bo'limi", "oquv", "v2", maker=lambda p: _xlsx_load(p, 1))
+    # Bir hujjatning oldingi versiyasi (Inbox'da): versiyani aniqlash va solishtirish uchun namuna
+    add("Yuklama_2026-27.xlsx", "Inbox", "Rahimova D.", "kafedra", maker=lambda p: _xlsx_load(p, 0))
     add("Yuklama_2025-26_final.docx", "Archive", "Siz", version="final",
         maker=lambda p: _docx_text(p, "O'quv yuklamasi 2025-26", [f"{f} — {t} — {o} soat" for f, t, o, _ in LOAD if o]))
     add("Python_amaliyot.docx", "Educational", "Sobirova M.", "sobirova",

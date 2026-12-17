@@ -79,7 +79,7 @@ async def test_secret_context_rejected(client_for):
 async def test_files(client_for):
     aos, c = client_for()
     folders = {f["name"]: f["count"] for f in (await c.get("/v1/folders")).json()}
-    assert folders["Templates"] == 1 and folders["Inbox"] == 2
+    assert folders["Templates"] == 1 and folders["Inbox"] == 3
     tpl = (await c.get("/v1/files", params={"folder": "Templates"})).json()[0]
     text = (await c.get(f"/v1/files/{tpl['id']}/text")).json()["text"]
     assert "{{ kafedra }}" in text

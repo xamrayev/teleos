@@ -1,5 +1,5 @@
 /** Telegram Agent OS TypeScript SDK (docs/08-sdk.md). Brauzer, Tauri va Node 18+ da ishlaydi. */
-import type { AgentEvent, Approval, Chat, FileRow, LinkedFile, LinkedFolder, Message, Mode, Rule, Run, SkillInfo, Task, TelegramStatus, ToolInfo, Topic } from './types.js';
+import type { AgentEvent, Approval, Chat, Comparison, FileHit, FileRow, LinkedFile, LinkedFolder, Message, Mode, RelatedVersions, Rule, Run, SkillInfo, SortSuggestion, Task, TelegramStatus, ToolInfo, Topic } from './types.js';
 
 export * from './types.js';
 
@@ -223,6 +223,12 @@ export class AgentOS {
       return this.request<FileRow>('POST', '/v1/files', { body: fd });
     },
     move: (id: string, folder: string, name?: string) => this.request<FileRow>('POST', `/v1/files/${id}/move`, { json: { folder, name } }),
+    /** Fayl nomi va hujjat ichidagi matn bo'yicha qidiruv (snippet bilan). */
+    search: (q: string, folder?: string) => this.request<FileHit[]>('GET', '/v1/files/search', { query: { q, folder } }),
+    /** Shu hujjatning boshqa versiyalari (nom va matn o'xshashligi). */
+    related: (id: string) => this.request<RelatedVersions>('GET', `/v1/files/${id}/related`),
+    compare: (oldId: string, newId: string) => this.request<Comparison>('GET', '/v1/files/compare', { query: { old: oldId, new: newId } }),
+    sortPlan: (folder = 'Inbox') => this.request<SortSuggestion[]>('GET', '/v1/files/sort-plan', { query: { folder } }),
   };
 
   tasks = {

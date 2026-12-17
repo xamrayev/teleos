@@ -35,6 +35,13 @@
 
 - Fayl Telegram'dan kelganda `Inbox/` ga tushadi. Manbasi (chat, xabar) yoziladi.
 - `sha256` bo'yicha dublikat aniqlanadi va fayl `dup` tegini oladi.
+- Hujjat matni (markitdown) `files_fts` jadvalida indekslanadi: qidiruv fayl ichidan ham ishlaydi. Indeks fonda
+  quriladi (`workspace.background_index`), eski bazalar ishga tushishda to'ldiriladi.
+- Versiyalar avtomatik aniqlanadi: nomdagi belgilar («_v2», «(1)», «final», «yangi», «копия») olib tashlangach
+  nomi bir xil, yoki matni 50%+ mos (so'z uchliklari bo'yicha) fayllar. «Lab_1» va «Lab_2» kabi raqamlar versiya
+  hisoblanmaydi.
+- Kompyuterdagi papkalar (masalan Yuklanmalar) «bog'langan papka» sifatida ulanadi: agent ulardan qidiradi va
+  kerakli faylning nusxasini Inbox'ga oladi (`import_workspace_file`), asl faylga tegmaydi.
 - Agent faylni o'zgartirmaydi, yangi versiya yaratadi. Masalan: `Yuklama_v3.docx` → `Yuklama_v4.docx`. Yozuv `file_versions` ga qo'shiladi va `Generated/` da ko'rinadi.
 - O'chirish yo'q. `Archive/` ga ko'chiriladi.
 

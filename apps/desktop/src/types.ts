@@ -1,7 +1,7 @@
 // Ilova turlari. Ma'lumot turlari backend bilan bir xil — ular SDK'dan olinadi.
 export type {
-  AgentEvent, Approval, Artifact, Chat, FileRow, LoginState, Media, Message, Mode, Rule, Run, RunStatus, Source,
-  Step, Task, TelegramStatus, Topic,
+  AgentEvent, Approval, Artifact, Chat, Comparison, DocChange, FileHit, FileRow, LoginState, Media, Message, Mode,
+  RelatedVersions, Rule, Run, RunStatus, Source, Step, Task, TelegramStatus, Topic,
 } from '@agentos/sdk';
 
 export type FolderId = 'all' | 'personal' | 'groups' | 'channels' | 'bots' | 'archive';

@@ -1,7 +1,7 @@
 // Agent panelining Vazifalar, Fayllar, Dashboard va Avtomat bo'limlari — backend ma'lumotlari bilan.
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore } from '../state/store';
-import type { FileRow } from '../types';
+import type { Comparison, DocChange, FileHit, FileRow, RelatedVersions } from '../types';
 import { extOf, shortTime, size } from '../util';
 
 export function TasksView() {
@@ -38,13 +38,21 @@ const TAG: Record<FileRow['tag'], string> = { ok: '', new: 'yangi', dup: 'dublik
 
 export function FilesView() {
   const { s, d, act } = useStore();
-  const q = s.ui.fileSearch.trim().toLowerCase();
-  const list = s.files.filter((f) => (q ? (f.name + ' ' + (f.sender || '')).toLowerCase().includes(q) : f.folder === s.ui.fileFolder));
+  const q = s.ui.fileSearch.trim();
+  const [hits, setHits] = useState<FileHit[] | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    if (q.length < 2) { setHits(null); return; }
+    let live = true;
+    const t = setTimeout(() => { act.docs.search(q).then((h) => live && setHits(h)).catch(() => live && setHits([])); }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list: (FileRow | FileHit)[] = q ? hits || [] : s.files.filter((f) => f.folder === s.ui.fileFolder);
   return (
     <div className="view">
       <div className="pad">
         <label className="sr" htmlFor="fs">Fayllardan qidirish</label>
-        <input id="fs" type="search" className="search" placeholder="Barcha fayllardan qidirish" value={s.ui.fileSearch} onChange={(e) => d({ type: 'ui', patch: { fileSearch: e.target.value } })} />
+        <input id="fs" type="search" className="search" placeholder="Nomi yoki ichidagi matn bo‘yicha qidirish" value={s.ui.fileSearch} onChange={(e) => d({ type: 'ui', patch: { fileSearch: e.target.value } })} />
       </div>
       {!q && (
         <div className="folder-chips">
@@ -54,18 +62,94 @@ export function FilesView() {
         </div>
       )}
       <div className="sep" />
-      <h3>{q ? 'Qidiruv natijalari · ' + list.length : s.ui.fileFolder + '/'}</h3>
+      <h3>{q ? (hits ? 'Qidiruv natijalari · ' + list.length : 'Qidirilmoqda…') : s.ui.fileFolder + '/'}</h3>
       {list.map((f) => (
-        <button key={f.id} className="frow" onClick={() => act.openFile(f.id)} title="Ochish">
-          <span className={'fico ' + icoClass(f.name)} aria-hidden="true">{extOf(f.name)}</span>
-          <span className="fbody"><b>{f.name}</b><small>{size(f.size)} · {f.sender || '—'}{q ? ' · ' + f.folder + '/' : ''}</small></span>
-          {f.tag !== 'ok' ? <span className={'tag ' + f.tag}>{TAG[f.tag]}</span> : <span className="tag">{f.version}</span>}
-        </button>
+        <div key={f.id} className="fitem">
+          <div className="frow">
+            <button className="frow-main" onClick={() => act.openFile(f.id)} title="Ochish">
+              <span className={'fico ' + icoClass(f.name)} aria-hidden="true">{extOf(f.name)}</span>
+              <span className="fbody"><b>{f.name}</b><small>{size(f.size)} · {f.sender || '—'}{q ? ' · ' + f.folder + '/' : ''}</small>
+                {'snippet' in f && f.snippet && <Snippet text={f.snippet} />}
+              </span>
+            </button>
+            {f.tag !== 'ok' ? <span className={'tag ' + f.tag}>{TAG[f.tag]}</span> : <span className="tag">{f.version}</span>}
+            <button className="link inline vbtn" aria-expanded={open === f.id} onClick={() => setOpen(open === f.id ? null : f.id)}>Versiyalar</button>
+          </div>
+          {open === f.id && <Versions file={f} />}
+        </div>
       ))}
-      {!list.length && <p className="hint pad">Bu yerda fayl yo'q.</p>}
-      <p className="hint pad">Telegram’dagi hujjatlar Inbox/ ga tushadi. Har bir o'zgarish yangi versiya bo'lib saqlanadi; asl fayl qayta yozilmaydi.</p>
+      {!list.length && <p className="hint pad">{q ? (hits ? 'Hech narsa topilmadi.' : '') : "Bu yerda fayl yo'q."}</p>}
+      <p className="hint pad">Telegram’dagi hujjatlar Inbox/ ga tushadi. Qidiruv hujjatlar ichidagi matnni ham ko‘radi. Har bir o'zgarish yangi versiya bo'lib saqlanadi; asl fayl qayta yozilmaydi.</p>
     </div>
   );
+}
+
+function Snippet({ text }: { text: string }) {
+  // «...» — backend mos so'zni shu belgilar bilan o'raydi
+  const parts = text.split(/(«[^»]*»)/g);
+  return <span className="snippet">{parts.map((p, i) => (p.startsWith('«') ? <mark key={i}>{p.slice(1, -1)}</mark> : p))}</span>;
+}
+
+function Versions({ file }: { file: FileRow }) {
+  const { act } = useStore();
+  const [rel, setRel] = useState<RelatedVersions | null>(null);
+  const [cmp, setCmp] = useState<Comparison | null>(null);
+  const [err, setErr] = useState('');
+  useEffect(() => { act.docs.related(file.id).then(setRel).catch((e) => setErr(String(e?.message || e))); }, [file.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (err) return <p className="auth-err pad">{err}</p>;
+  if (!rel) return <p className="hint pad">Qidirilmoqda…</p>;
+  const others = rel.versions.filter((v) => !v.this);
+  if (!others.length) return <p className="hint pad versions">Boshqa versiya topilmadi.</p>;
+  const idx = rel.versions.findIndex((v) => v.this);
+  return (
+    <div className="versions">
+      <ol>
+        {rel.versions.map((v, i) => (
+          <li key={v.file_id} className={v.this ? 'this' : ''}>
+            <span><b>{v.name}</b> <small>{v.version} · {v.folder}/ · {shortTime(v.created_at)}{i === rel.versions.length - 1 ? ' · eng oxirgisi' : ''}</small>
+              {v.reasons && <small className="why">{v.reasons.join(', ')}</small>}
+            </span>
+            {!v.this && (
+              <button className="link inline" onClick={() => {
+                const [o, n] = i < idx ? [v.file_id, file.id] : [file.id, v.file_id];
+                setCmp(null);
+                act.docs.compare(o, n).then(setCmp).catch((e) => setErr(String(e?.message || e)));
+              }}>Solishtirish</button>
+            )}
+          </li>
+        ))}
+      </ol>
+      {cmp && <ComparisonView c={cmp} />}
+    </div>
+  );
+}
+
+function changeText(ch: DocChange): string {
+  if (ch.row !== undefined) {
+    if (ch.type === 'changed') return `${ch.row} · ${ch.column}: ${ch.old || '—'} → ${ch.new || '—'}`;
+    return `${ch.row}${ch.values ? ': ' + Object.values(ch.values).slice(1).join(', ') : ''}`;
+  }
+  if (ch.cell) return `${ch.sheet}!${ch.cell}: ${ch.old || '—'} → ${ch.new || '—'}`;
+  if (ch.sheet) return `varaq ${ch.sheet}`;
+  return ch.diff || ch.new || ch.old || '';
+}
+
+function ComparisonView({ c }: { c: Comparison }) {
+  if (c.identical) return <p className="hint pad">{c.old} va {c.new} bir xil.</p>;
+  return (
+    <div className="cmp">
+      <p><b>{c.old}</b> → <b>{c.new}</b>: {c.changed} o‘zgargan, {c.added} qo‘shilgan, {c.removed} olib tashlangan{c.similarity !== undefined ? ` · ${c.similarity}% o‘xshash` : ''}</p>
+      <ul>
+        {c.changes.map((ch, i) => <li key={i} className={'ch ' + ch.type}><DiffText text={changeText(ch)} /></li>)}
+      </ul>
+      {c.truncated && <p className="hint">… va boshqa o‘zgarishlar. To‘liq tahlil uchun agentdan so‘rang.</p>}
+    </div>
+  );
+}
+
+function DiffText({ text }: { text: string }) {
+  const parts = text.split(/(\[-.*?-\]|\{\+.*?\+\})/g);
+  return <>{parts.map((p, i) => (p.startsWith('[-') ? <del key={i}>{p.slice(2, -2)}</del> : p.startsWith('{+') ? <ins key={i}>{p.slice(2, -2)}</ins> : p))}</>;
 }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : 0);

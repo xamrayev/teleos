@@ -28,6 +28,12 @@ export interface FileRow { id: string; path: string; name: string; folder: strin
 /** Kompyuterdan bog'langan papka (Workspace). Fayllar joyida qoladi. */
 export interface LinkedFolder { id: string; path: string; name: string; writable: number; enabled: number; files: number; truncated: number; scanned_at: string | null; error: string | null; created_at: string; exists: boolean }
 export interface LinkedFile { id: string; folder_id: string; folder: string; root: string; rel_path: string; name: string; ext: string; size: number; mtime: string }
+export interface FileHit extends FileRow { snippet: string; score: number }
+export interface VersionInfo { file_id: string; name: string; folder: string; sender: string | null; created_at: string; version: string; this?: boolean; similarity?: number; reasons?: string[] }
+export interface RelatedVersions { file: string; versions: VersionInfo[]; newest: string | null; note: string | null }
+export interface DocChange { type: 'added' | 'removed' | 'changed'; old?: string; new?: string; diff?: string; sheet?: string; row?: string; column?: string; cell?: string; values?: Record<string, string>; rows?: number }
+export interface Comparison { old: string; new: string; kind: 'text' | 'sheet' | 'same'; identical: boolean; added: number; removed: number; changed: number; similarity?: number; changes: DocChange[]; truncated?: boolean }
+export interface SortSuggestion { file_id: string; name: string; sender: string | null; folder: string; confidence: 'yuqori' | "o'rta" | 'past'; reason: string }
 export interface Task { id: string; title: string; kind: string | null; due: string | null; urgency: number; status: 'open' | 'done'; source_chat: string | null; run_id: string | null; created_at: string }
 export interface Rule { id: string; title: string; text: string; trigger: Record<string, unknown>; actions: string[]; enabled: number; runs: number; created_at: string }
 export interface ToolInfo { name: string; description: string; permission: Permission; parameters: Record<string, unknown>; tags: string[]; source: string; needs_approval: boolean }

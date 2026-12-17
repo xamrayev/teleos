@@ -21,7 +21,8 @@ def make_os(tmp_path):
 
     def factory(script=None, sub_script=None, **settings_kw):
         settings = Settings.model_validate({"home": str(tmp_path / "home"),
-                                            "workspace": {"path": str(tmp_path / "ws")}, **settings_kw})
+                                            "workspace": {"path": str(tmp_path / "ws"), "background_index": False},
+                                            **settings_kw})
         main = FakeModel(script or [])
         sub = FakeModel(sub_script) if sub_script is not None else None
         db = Database(":memory:")

@@ -28,7 +28,7 @@ from ..llm import test_profile
 from ..storage import new_id, now
 from ..telegram import LoginError
 from ..tools import ToolContext, ToolError
-from ..workspace import FOLDERS
+from ..workspace import FOLDERS, docs
 from ..workspace.linked import LinkError
 
 
@@ -518,6 +518,22 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
     def list_files(folder: str | None = None, q: str | None = None, tag: str | None = None) -> list[dict[str, Any]]:
         return aos.workspace.list(folder, q, tag)
 
+    @app.get("/v1/files/search", dependencies=D)
+    def search_files(q: str, folder: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        """Fayl nomi va hujjat ichidagi matn bo'yicha qidiruv (snippet bilan)."""
+        return aos.workspace.search(q, folder, min(max(limit, 1), 100))
+
+    @app.get("/v1/files/compare", dependencies=D)
+    def compare_files(old: str, new: str) -> dict[str, Any]:
+        _file(old), _file(new)
+        return docs.compare(aos.workspace, old, new)
+
+    @app.get("/v1/files/sort-plan", dependencies=D)
+    def sort_plan(folder: str = "Inbox") -> list[dict[str, Any]]:
+        if folder not in FOLDERS:
+            raise HTTPException(400, f"Papka: {', '.join(FOLDERS)}")
+        return docs.sort_plan(aos.workspace, folder)
+
     @app.get("/v1/folders", dependencies=D)
     def folders() -> list[dict[str, Any]]:
         counts = {r["folder"]: r["n"] for r in aos.db.all("SELECT folder, COUNT(*) AS n FROM files GROUP BY folder")}
@@ -547,6 +563,12 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
     def file_versions(file_id: str) -> list[dict[str, Any]]:
         _file(file_id)
         return aos.workspace.versions(file_id)
+
+    @app.get("/v1/files/{file_id}/related", dependencies=D)
+    def related_versions(file_id: str) -> dict[str, Any]:
+        """Shu hujjatning boshqa versiyalari bo'lishi mumkin bo'lgan fayllar (nom va matn o'xshashligi)."""
+        _file(file_id)
+        return docs.find_versions(aos.workspace, file_id)
 
     @app.post("/v1/files", dependencies=D, status_code=201)
     async def upload(file: UploadFile = File(...), folder: str = Form("Inbox")) -> dict[str, Any]:

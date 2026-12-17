@@ -165,6 +165,20 @@ class Files(_Section):
     def folders(self) -> list[dict[str, Any]]:
         return self._c._req("GET", "/v1/folders")
 
+    def search(self, q: str, folder: str | None = None) -> list[dict[str, Any]]:
+        """Fayl nomi va hujjat ichidagi matn bo'yicha qidiruv (snippet bilan)."""
+        return self._c._req("GET", "/v1/files/search", params=_clean({"q": q, "folder": folder}))
+
+    def related(self, file_id: str) -> dict[str, Any]:
+        """Shu hujjatning boshqa versiyalari bo'lishi mumkin bo'lgan fayllar."""
+        return self._c._req("GET", f"/v1/files/{file_id}/related")
+
+    def compare(self, old_id: str, new_id: str) -> dict[str, Any]:
+        return self._c._req("GET", "/v1/files/compare", params={"old": old_id, "new": new_id})
+
+    def sort_plan(self, folder: str = "Inbox") -> list[dict[str, Any]]:
+        return self._c._req("GET", "/v1/files/sort-plan", params={"folder": folder})
+
     def get(self, file_id: str) -> dict[str, Any]:
         return self._c._req("GET", f"/v1/files/{file_id}")
 

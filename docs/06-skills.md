@@ -55,7 +55,8 @@ Bir xil nomli skill bo'lsa, ro'yxatda yuqoriroqdagisi ustun turadi.
 | `excel-jadval` | Xabar yoki fayllardan Excel jadval yig'ish |
 | `hisobot` | Davriy hisobot (haftalik, oylik) tayyorlash |
 | `vada-nazorati` | Va'da va topshiriqlarni ajratib vazifaga aylantirish |
-| `fayl-saralash` | Inbox'dagi fayllarni papkalarga ajratish, dublikat topish |
+| `fayl-saralash` | Inbox va Yuklanmalar (Downloads) fayllarini papkalarga ajratish, nusxa va versiyalarni topish |
+| `hujjat-versiyalar` | Qaysi versiya oxirgi, nima o'zgardi: versiyalarni topish va solishtirish |
 | `kunlik-xulosa` | Kun bo'yicha xulosa: muhim xabarlar, javobsizlar, muddatlar |
 | `avtomatlashtirish` | Oddiy gapdan qoida tuzish |
 | `skill-yaratish` | Foydalanuvchi bilan birga yangi skill yozish |

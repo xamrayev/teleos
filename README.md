@@ -47,9 +47,9 @@ cd apps/desktop && npm install && npm run tauri dev
 ## Holat
 
 Tayyor:
-- backend: agent runtime, 25 ta tool, tasdiq va checkpoint;
+- backend: agent runtime, 35 ta tool, tasdiq va checkpoint;
 - API (REST + umumiy SSE oqimi) va CLI;
-- 9 ta skill;
+- 10 ta skill;
 - MCP client va server;
 - Python va TypeScript SDK;
 - desktop ilova: Telegram'ga ilovaning o'zidan kirish (telefon → kod → 2FA), chatlar va xabarlar real vaqtda,

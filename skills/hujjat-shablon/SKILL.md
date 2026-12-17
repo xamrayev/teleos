@@ -1,14 +1,14 @@
 ---
 name: hujjat-shablon
-description: Hujjat ma'lumotlarini yangi DOCX shablonga o'tkazish, eski versiya bilan solishtirish va yangi versiya yaratish. "shablonga o'tkaz", "yangi shaklda tayyorla", "to'ldir" desa ishlat.
-version: 1.0.0
-tools: [list_files, template_fields, read_document, fill_template, compare_documents, send_file]
+description: Hujjat ma'lumotlarini yangi DOCX yoki XLSX shablonga o'tkazish, eski versiya bilan solishtirish va yangi versiya yaratish. "shablonga o'tkaz", "yangi shaklda tayyorla", "to'ldir" desa ishlat.
+version: 1.1.0
+tools: [list_files, search_documents, find_versions, template_fields, read_document, fill_template, compare_documents, send_file]
 ---
 
 # Hujjatni shablonga o'tkazish
 
 1. **Shablonni top**: `list_files(folder="Templates")` yoki xabarlardan. `template_fields` bilan to'ldiriladigan maydonlarni ol.
-2. **Manba ma'lumotni top**: eng oxirgi versiya (nomidagi `v2`, `final`, sana). Kerak bo'lsa chatlardagi o'zgarish xabarlarini ham hisobga ol.
+2. **Manba ma'lumotni top**: `search_documents` bilan, keyin `find_versions` bilan eng oxirgi versiyani tanla (`newest`). Kerak bo'lsa chatlardagi o'zgarish xabarlarini ham hisobga ol.
 3. `read_document` bilan manbani o'qi. Maydonlarga mos ma'lumotni ajrat; jadval qatorlarini ro'yxat qilib tuz.
 4. **Tekshir**: yig'indilar (soatlar, summalar) manba bilan mosmi? Mos kelmasa — sababini top yoki foydalanuvchiga ayt.
 5. `fill_template(..., based_on=<manba file_id>)` — yangi fayl `Generated/` ga tushadi, asl fayl o'zgarmaydi.

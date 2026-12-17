@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
+-- Hujjatlar ichidan qidirish: fayl matni (markitdown) indeksi. Workspace o'zi yangilaydi.
+CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(file_id UNINDEXED, name, text);
 """
 
 # FTS: xabar matni + ilova nomi. Triggerlar har ochilishda yangilanadi (eski bazalar uchun ham).

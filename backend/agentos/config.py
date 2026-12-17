@@ -120,6 +120,8 @@ class MCPExposeConfig(BaseModel):
 
 class WorkspaceConfig(BaseModel):
     path: str = str(HOME / "workspace")
+    # Hujjat matnini fonda indekslash. false — faqat qidiruv paytida (kerakli fayllar).
+    background_index: bool = True
 
 
 class Settings(BaseModel):

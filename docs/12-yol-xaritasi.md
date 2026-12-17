@@ -16,7 +16,7 @@
 ## Hozirgi holat (2026-yil dekabr)
 
 **Tayyor (V0.1–V0.3):**
-- backend yadrosi: config, LLM ulanishi, tool reyestri va 25 ta tool, agent runtime (tasdiq, checkpoint);
+- backend yadrosi: config, LLM ulanishi, tool reyestri va 35 ta tool, agent runtime (tasdiq, checkpoint);
 - SQLite + FTS5 (xabar matni va ilova nomi), Mock Telegram, workspace va versiyalar;
 - REST API, run oqimi va umumiy SSE oqimi (`/v1/events`), CLI;
 - 9 ta tayyor skill;
@@ -26,7 +26,10 @@
   real vaqtda, ilovalarni yuklab olish va fayl yuborish, agent paneli (qadamlar, tasdiqlar, manbalar, natija fayllari,
   qoralamani chatga qo'yish), chatni agentdan yashirish;
 - Tauri 2 qobig'i: backend'ni bo'sh portda yangi token bilan ishga tushiradi va yopilganda to'xtatadi;
-- 55 ta avtomatik test (TDLib adapteri soxta TDLib bilan tarmoqsiz sinaladi); interfeys Playwright bilan haqiqiy backend ustida tekshirilgan.
+- hujjatlar: ichidan qidirish, versiyalarni avtomatik aniqlash, solishtirish (matn — abzas/so'z, jadval — qator/ustun),
+  DOCX va XLSX shablonlar, saralash taklifi, kompyuterdagi Yuklanmalardan olish; Fayllar panelida qidiruv,
+  versiyalar va solishtirish;
+- 87 ta avtomatik test (TDLib adapteri soxta TDLib bilan tarmoqsiz sinaladi); interfeys Playwright bilan haqiqiy backend ustida tekshirilgan.
 
 **V0.4 (TDLib) — kod yozilgan, haqiqiy akkauntda sinalmagan:**
 - ilovadan kirish (telefon → kod → 2FA; Telegram so'rasa email va emaildagi kod; yangi raqam uchun ro'yxatdan o'tish),

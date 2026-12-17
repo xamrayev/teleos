@@ -2,7 +2,7 @@
 // real vaqtda yangilanadi. Brauzer xotirasida faqat interfeys sozlamalari saqlanadi.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type Dispatch, type ReactNode } from 'react';
 import { AgentOS, APIError, AuthError } from '@agentos/sdk';
-import type { AgentEvent, Approval, Chat, Conn, FileRow, FolderId, Message, Mode, Nav, Notice, Rule, Run, Task, TelegramStatus, Theme, Topic } from '../types';
+import type { AgentEvent, Approval, Chat, Comparison, Conn, FileHit, FileRow, FolderId, Message, Mode, Nav, Notice, RelatedVersions, Rule, Run, Task, TelegramStatus, Theme, Topic } from '../types';
 import { uid } from '../util';
 
 export interface UI {
@@ -225,6 +225,11 @@ export interface Actions {
   toggleIndexed: (c: Chat) => Promise<void>;
   useDraft: (chatId: string, text: string) => void;
   refreshFiles: () => Promise<void>;
+  docs: {
+    search: (q: string) => Promise<FileHit[]>;
+    related: (id: string) => Promise<RelatedVersions>;
+    compare: (oldId: string, newId: string) => Promise<Comparison>;
+  };
   refreshDash: () => Promise<void>;
   tg: {
     start: (phone: string, apiId?: string, apiHash?: string) => Promise<void>;
@@ -529,6 +534,11 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
     },
     useDraft: (chatId, text) => { d({ type: 'draft', chatId, text }); void openChat(chatId); },
     refreshFiles: () => refreshFiles().catch(fail),
+    docs: {
+      search: (q) => api.files.search(q),
+      related: (id) => api.files.related(id),
+      compare: (oldId, newId) => api.files.compare(oldId, newId),
+    },
     refreshDash: () => refreshDash().catch(fail),
     tg: {
       start: async (phone, apiId, apiHash) => afterLogin(await api.telegram.loginStart(phone, { apiId, apiHash })),
