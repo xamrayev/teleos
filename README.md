@@ -35,7 +35,7 @@ cd backend && python -m venv .venv && source .venv/bin/activate && pip install -
 export AGENTOS_LLM_BASE_URL=http://localhost:11434/v1 AGENTOS_LLM_API_KEY=ollama AGENTOS_LLM_MODEL=qwen2.5:14b
 
 agentos init
-agentos run "Yuklama shabloni qayerda?"          # namunaviy (mock) Telegram ma'lumotlarida
+agentos run "Yuklama shabloni qayerda?"          # ulangan Telegram akkauntingiz ma'lumotlarida
 agentos serve                                     # REST + SSE API: http://127.0.0.1:8710/docs
 agentos mcp serve                                 # MCP server (Claude Desktop, Cursor...)
 pytest                                            # testlar

@@ -144,7 +144,7 @@ export function AutomationView() {
         </div>
       ))}
       {!s.rules.length && <p className="hint pad">Qoida yo‘q. «Avtomat» rejimida oddiy gap bilan yozing — agent uni qoidaga aylantiradi va siz yoqmaguningizcha o‘chiq turadi.</p>}
-      <div className="pad"><button className="btn" onClick={() => d({ type: 'ui', patch: { view: 'agent', mode: 'auto', draft: '' } })}>+ Yangi qoida yozish</button></div>
+      <div className="pad"><button className="btn" onClick={() => d({ type: 'ui', patch: { panelOpen: true, mode: 'auto', draft: '' } })}>+ Yangi qoida yozish</button></div>
       {rule && (
         <>
           <div className="sep" />

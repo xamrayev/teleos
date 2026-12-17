@@ -30,12 +30,16 @@ def sha256_of(path: Path) -> str:
 
 
 class Workspace:
-    def __init__(self, root: Path, db: Database):
+    def __init__(self, root: Path, db: Database, home: Path | None = None):
         self.root = Path(root).expanduser()
         self.db = db
         for f in FOLDERS:
             (self.root / f).mkdir(parents=True, exist_ok=True)
         self._md: Any = None
+        from .linked import LinkedFolders
+
+        # Kompyuterdagi bog'langan papkalar (agent sozlamalaridagi «Workspace»).
+        self.linked = LinkedFolders(db, home or self.root.parent)
 
     # --- yo'llar -----------------------------------------------------------
     def _unique_path(self, folder: str, name: str) -> Path:
@@ -59,8 +63,16 @@ class Workspace:
         return row
 
     def find(self, name_or_id: str) -> dict[str, Any]:
-        row = self.db.get("files", name_or_id) or self.db.one(
-            "SELECT * FROM files WHERE name = ? ORDER BY created_at DESC LIMIT 1", [name_or_id])
+        """Faylni id (f_...), «Papka/nom» yoki nom bo'yicha topadi (agentlar ko'pincha yo'lni beradi)."""
+        ref = (name_or_id or "").strip().strip("/")
+        row = self.db.get("files", ref)
+        if row is None and "/" in ref:
+            folder, _, name = ref.rpartition("/")
+            row = self.db.one("SELECT * FROM files WHERE folder = ? AND name = ? ORDER BY created_at DESC LIMIT 1",
+                              [folder.split("/")[-1], name])
+            ref = name
+        if row is None:
+            row = self.db.one("SELECT * FROM files WHERE name = ? ORDER BY created_at DESC LIMIT 1", [ref])
         if row is None:
             raise KeyError(f"Fayl topilmadi: {name_or_id}")
         return row
@@ -135,7 +147,10 @@ class Workspace:
 
     # --- matn --------------------------------------------------------------
     def read_text(self, file_id: str, max_chars: int = 20000) -> str:
-        path = self.path_of(file_id)
+        return self.read_path(self.path_of(file_id), max_chars)
+
+    def read_path(self, path: Path, max_chars: int = 20000) -> str:
+        """Istalgan (ruxsati tekshirilgan) fayl matni: DOCX/XLSX/PPTX/PDF → Markdown."""
         if not path.exists():
             return "(fayl diskda yo'q)"
         if path.suffix.lower() in TEXT_EXT:

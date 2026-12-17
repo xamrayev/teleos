@@ -2,15 +2,23 @@
 // real vaqtda yangilanadi. Brauzer xotirasida faqat interfeys sozlamalari saqlanadi.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type Dispatch, type ReactNode } from 'react';
 import { AgentOS, APIError, AuthError } from '@agentos/sdk';
-import type { AgentEvent, Approval, Chat, Conn, FileRow, FolderId, Message, Mode, Notice, PanelView, Rule, Run, Task, TelegramStatus } from '../types';
+import type { AgentEvent, Approval, Chat, Conn, FileRow, FolderId, Message, Mode, Nav, Notice, Rule, Run, Task, TelegramStatus, Theme, Topic } from '../types';
 import { uid } from '../util';
 
 export interface UI {
   folder: FolderId;
   chatId: string | null;
+  /** Forum guruhda tanlangan mavzu (null — mavzular ro'yxati ko'rinadi). */
+  topicId: number | null;
   search: string;
   panelOpen: boolean;
-  view: PanelView;
+  /** Agent paneli kengaytirilganmi. */
+  agentWide: boolean;
+  nav: Nav;
+  theme: Theme;
+  onlyUnread: boolean;
+  /** «Yangi sessiya»: shu vaqtdan oldingi run'lar agent panelida ko'rinmaydi. */
+  sessionFrom: string | null;
   mode: Mode;
   ctx: string[];
   draft: string;
@@ -28,7 +36,11 @@ export interface State {
   connError?: string;
   tg: TelegramStatus | null;
   chats: Chat[];
+  /** Kalit: chat id yoki `chat#mavzu` (msgKey). */
   messages: Record<string, Message[]>;
+  topics: Record<string, Topic[]>;
+  /** Rasm/video ko'ruvchisi (to'liq ekran). */
+  viewer: Message | null;
   runs: Run[];
   approvals: Approval[];
   files: FileRow[];
@@ -41,8 +53,8 @@ export interface State {
   ui: UI;
 }
 
-const UI_KEY = 'tgos-ui-v2';
-const defaultUI: UI = { folder: 'all', chatId: null, search: '', panelOpen: true, view: 'agent', mode: 'work', ctx: [], draft: '', fileFolder: 'Inbox', fileSearch: '', ruleId: null, drafts: {} };
+const UI_KEY = 'tgos-ui-v3';
+const defaultUI: UI = { folder: 'all', chatId: null, topicId: null, search: '', panelOpen: true, agentWide: false, nav: 'chats', theme: 'dark', onlyUnread: false, sessionFrom: null, mode: 'work', ctx: [], draft: '', fileFolder: 'Inbox', fileSearch: '', ruleId: null, drafts: {} };
 
 function loadUI(): UI {
   try {
@@ -53,7 +65,7 @@ function loadUI(): UI {
 }
 
 const init = (): State => ({
-  conn: 'connecting', tg: null, chats: [], messages: {}, runs: [], approvals: [], files: [], folders: [], tasks: [], rules: [],
+  conn: 'connecting', tg: null, chats: [], messages: {}, topics: {}, viewer: null, runs: [], approvals: [], files: [], folders: [], tasks: [], rules: [],
   stats: null, audit: [], notices: [], ui: loadUI(),
 });
 
@@ -62,14 +74,22 @@ export type Action =
   | { type: 'conn'; conn: ConnState; error?: string }
   | { type: 'set'; patch: Partial<Omit<State, 'ui'>> }
   | { type: 'chat'; chat: Chat }
-  | { type: 'messages'; chatId: string; messages: Message[] }
+  | { type: 'messages'; key: string; messages: Message[] }
+  | { type: 'topics'; chatId: string; topics: Topic[] }
+  | { type: 'topic'; topic: Topic }
   | { type: 'message'; message: Message }
   | { type: 'run'; run: Run }
   | { type: 'notice'; text: string; warn?: boolean }
   | { type: 'dismiss'; id: string }
   | { type: 'draft'; chatId: string; text: string };
 
-export const inFolder = (c: Chat, f: FolderId) => f === 'all' || (f === 'personal' && c.type === 'personal') || (f === 'groups' && c.type === 'group') || (f === 'channels' && c.type === 'channel');
+/** Xabarlar keshi kaliti: oddiy chat — id, forum mavzusi — `id#mavzu`. */
+export const msgKey = (chatId: string, topicId?: number | null) => (topicId == null ? chatId : chatId + '#' + topicId);
+
+const sortTopics = (list: Topic[]) => [...list].sort((a, b) => b.pinned - a.pinned || (b.last?.date || '').localeCompare(a.last?.date || '') || a.sort - b.sort);
+
+/** Arxivdagi chatlar faqat «Arxiv» bo'limida (Telegram'dagidek); qolgan bo'limlar — asosiy ro'yxat. */
+export const inFolder = (c: Chat, f: FolderId) => (f === 'archive' ? Boolean(c.archived) : !c.archived && (f === 'all' || (f === 'personal' && c.type === 'personal' && !c.bot) || (f === 'bots' && Boolean(c.bot)) || (f === 'groups' && c.type === 'group') || (f === 'channels' && c.type === 'channel')));
 
 const sortChats = (list: Chat[]) => [...list].sort((a, b) => (b.pinned || 0) - (a.pinned || 0) || (b.last?.date || '').localeCompare(a.last?.date || ''));
 
@@ -80,15 +100,20 @@ function upsertChat(list: Chat[], chat: Chat): Chat[] {
 }
 
 function addMessage(s: State, m: Message): State {
-  const list = s.messages[m.chat_id];
-  const messages = list ? { ...s.messages, [m.chat_id]: list.some((x) => x.id === m.id) ? list.map((x) => (x.id === m.id ? m : x)) : [...list, m] } : s.messages;
+  const messages = { ...s.messages };
+  for (const key of m.topic_id != null ? [m.chat_id, msgKey(m.chat_id, m.topic_id)] : [m.chat_id]) {
+    const list = messages[key];
+    if (list) messages[key] = list.some((x) => x.id === m.id) ? list.map((x) => (x.id === m.id ? m : x)) : [...list, m];
+  }
+  const tlist = s.topics[m.chat_id];
+  const topics = tlist && m.topic_id != null ? { ...s.topics, [m.chat_id]: sortTopics(tlist.map((t) => (t.topic_id === m.topic_id && (!t.last || t.last.date <= m.date) ? { ...t, last: { id: m.id, text: m.text, date: m.date, out: m.out, author: m.author, media: m.media || null } } : t))) } : s.topics;
   const chat = s.chats.find((c) => c.id === m.chat_id);
   let chats = s.chats;
   if (chat && (!chat.last || chat.last.date <= m.date)) {
     const media = m.media ? { kind: m.media.kind, name: m.media.name, size: m.media.size, mime: m.media.mime } : null;
     chats = upsertChat(s.chats, { ...chat, last: { id: m.id, text: m.text, date: m.date, out: m.out, author: m.author, media } });
   }
-  return { ...s, messages, chats };
+  return { ...s, messages, chats, topics };
 }
 
 function reducer(s: State, a: Action): State {
@@ -102,7 +127,15 @@ function reducer(s: State, a: Action): State {
     case 'chat':
       return { ...s, chats: upsertChat(s.chats, a.chat) };
     case 'messages':
-      return { ...s, messages: { ...s.messages, [a.chatId]: a.messages } };
+      return { ...s, messages: { ...s.messages, [a.key]: a.messages } };
+    case 'topics':
+      return { ...s, topics: { ...s.topics, [a.chatId]: sortTopics(a.topics) } };
+    case 'topic': {
+      const list = s.topics[a.topic.chat_id];
+      if (!list) return s;
+      const has = list.some((t) => t.id === a.topic.id);
+      return { ...s, topics: { ...s.topics, [a.topic.chat_id]: sortTopics(has ? list.map((t) => (t.id === a.topic.id ? a.topic : t)) : [...list, a.topic]) } };
+    }
     case 'message':
       return addMessage(s, a.message);
     case 'run': {
@@ -168,6 +201,9 @@ export interface Actions {
   connect: (c: Conn | null) => void;
   reload: () => Promise<void>;
   selectChat: (id: string) => void;
+  /** Forum guruhda mavzuni ochish (null — mavzular ro'yxatiga qaytish). */
+  selectTopic: (topicId: number | null) => void;
+  view: (m: Message | null) => void;
   selectFolder: (f: FolderId) => void;
   send: (chatId: string, text: string) => Promise<void>;
   sendFile: (chatId: string, file: File) => Promise<void>;
@@ -176,6 +212,11 @@ export interface Actions {
   addCtx: (chatId: string) => void;
   removeCtx: (chatId: string) => void;
   submit: (text: string) => Promise<void>;
+  /** Agentga darhol topshiriq: chat kontekst sifatida beriladi (chat sarlavhasi, xabar va hujjat tugmalari). */
+  ask: (prompt: string, opts?: { chatId?: string; mode?: Mode }) => Promise<void>;
+  /** Bog'langan papkadagi faylni chatga yuborish (nusxasi yuboriladi, asl fayl joyida qoladi). */
+  sendLinked: (chatId: string, fileId: string, name: string) => Promise<void>;
+  go: (nav: Nav) => void;
   decide: (approvalId: string, approve: boolean) => Promise<void>;
   runAction: (runId: string, action: 'pause' | 'resume' | 'cancel') => Promise<void>;
   toggleTask: (t: Task) => Promise<void>;
@@ -239,7 +280,7 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
       const tg = await api.telegram.status();
       const [chats, approvals, recent] = await Promise.all([api.chats.list(), api.approvals.list(), api.runs.list({ limit: 15 })]);
       const runs = (await Promise.all(recent.map((r) => api.runs.get(r.id)))).sort((x, y) => x.created_at.localeCompare(y.created_at));
-      d({ type: 'set', patch: { tg, chats, approvals, runs, messages: {} } });
+      d({ type: 'set', patch: { tg, chats, approvals, runs, messages: {}, topics: {} } });
       d({ type: 'conn', conn: 'ok' });
       void refreshFiles().catch(fail);
       void refreshTasks().catch(fail);
@@ -253,12 +294,39 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
     }
   }, [api, conn]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const loadTopics = useCallback(async (id: string) => {
+    d({ type: 'topics', chatId: id, topics: await api.chats.topics(id) });
+  }, [api]);
+
   const openChat = useCallback(async (id: string) => {
-    d({ type: 'ui', patch: { chatId: id } });
+    const st = sRef.current;
+    const same = st.ui.chatId === id;
+    d({ type: 'ui', patch: { chatId: id, topicId: same ? st.ui.topicId : null } });
+    const chat = st.chats.find((c) => c.id === id);
     try {
-      if (!sRef.current.messages[id]) d({ type: 'messages', chatId: id, messages: await api.chats.messages(id, { limit: 80 }) });
-      const chat = sRef.current.chats.find((c) => c.id === id);
+      if (chat?.forum) {
+        // Mavzuli guruh: avval mavzular ro'yxati, xabarlar mavzu tanlangach yuklanadi.
+        await loadTopics(id);
+        return;
+      }
+      if (!st.messages[id]) d({ type: 'messages', key: id, messages: await api.chats.messages(id, { limit: 80 }) });
       if (chat?.unread) d({ type: 'chat', chat: await api.chats.read(id) });
+    } catch (e) { fail(e); }
+  }, [api, fail, loadTopics]);
+
+  const openTopic = useCallback(async (topicId: number | null) => {
+    const st = sRef.current;
+    const chatId = st.ui.chatId;
+    d({ type: 'ui', patch: { topicId } });
+    if (!chatId || topicId == null) return;
+    const key = msgKey(chatId, topicId);
+    try {
+      if (!st.messages[key]) d({ type: 'messages', key, messages: await api.chats.messages(chatId, { limit: 80, topic_id: topicId }) });
+      const topic = st.topics[chatId]?.find((t) => t.topic_id === topicId);
+      if (topic?.unread) {
+        d({ type: 'topic', topic: { ...topic, unread: 0 } });
+        d({ type: 'chat', chat: { ...(await api.chats.read(chatId, topicId)), last: undefined } });
+      }
     } catch (e) { fail(e); }
   }, [api, fail]);
 
@@ -283,11 +351,20 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
           const { message, chat } = ev.data;
           d({ type: 'chat', chat: { ...chat, last: undefined } });
           d({ type: 'message', message });
-          if (message.chat_id === sRef.current.ui.chatId && !message.out && document.visibilityState === 'visible') {
-            later('read:' + message.chat_id, () => { api.chats.read(message.chat_id).then((c) => d({ type: 'chat', chat: c })).catch(() => {}); }, 400);
+          const ui = sRef.current.ui;
+          const viewing = message.chat_id === ui.chatId && (!chat.forum || message.topic_id === ui.topicId);
+          if (viewing && !message.out && document.visibilityState === 'visible') {
+            const topic = chat.forum ? message.topic_id : undefined;
+            later('read:' + msgKey(message.chat_id, topic), () => { api.chats.read(message.chat_id, topic).then((c) => d({ type: 'chat', chat: { ...c, last: undefined } })).catch(() => {}); }, 400);
           }
           break;
         }
+        case 'topic.updated':
+          d({ type: 'topic', topic: ev.data.topic });
+          break;
+        case 'topics.synced':
+          if (sRef.current.topics[ev.data.chat_id] || sRef.current.ui.chatId === ev.data.chat_id) later('topics:' + ev.data.chat_id, () => { void loadTopics(ev.data.chat_id).catch(() => {}); }, 300);
+          break;
         case 'message.updated':
           d({ type: 'message', message: ev.data.message });
           break;
@@ -340,7 +417,7 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
       }
     })();
     return () => { ctrl.abort(); pending.forEach((t) => clearTimeout(t)); };
-  }, [api, conn, s.conn, loadRun, refreshFiles, refreshTasks, refreshDash, reload]);
+  }, [api, conn, s.conn, loadRun, refreshFiles, refreshTasks, refreshDash, reload, loadTopics]);
 
   // --- amallar ----------------------------------------------------------
   const afterLogin = useCallback((tg: TelegramStatus) => {
@@ -353,6 +430,8 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
     connect: (c) => { saveConn(c); setConn(c); if (!c) d({ type: 'conn', conn: 'auth' }); },
     reload,
     selectChat: (id) => void openChat(id),
+    selectTopic: (topicId) => void openTopic(topicId),
+    view: (m) => d({ type: 'set', patch: { viewer: m } }),
     selectFolder: (f) => {
       const st = sRef.current;
       d({ type: 'ui', patch: { folder: f } });
@@ -364,19 +443,25 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
     },
     send: async (chatId, text) => {
       if (!text.trim()) return;
-      try { d({ type: 'message', message: await api.chats.send(chatId, text.trim()) }); } catch (e) { fail(e); }
+      const topic = sRef.current.ui.chatId === chatId ? sRef.current.ui.topicId : null;
+      try { d({ type: 'message', message: await api.chats.send(chatId, text.trim(), topic) }); } catch (e) { fail(e); }
     },
     sendFile: async (chatId, file) => {
-      try { d({ type: 'message', message: await api.chats.sendFile(chatId, file, file.name) }); } catch (e) { fail(e); }
+      const topic = sRef.current.ui.chatId === chatId ? sRef.current.ui.topicId : null;
+      try { d({ type: 'message', message: await api.chats.sendFile(chatId, file, file.name, undefined, topic) }); } catch (e) { fail(e); }
     },
     download: async (m) => {
-      try { await api.chats.download(m.id); d({ type: 'messages', chatId: m.chat_id, messages: await api.chats.messages(m.chat_id, { limit: 80 }) }); } catch (e) { fail(e); }
+      try {
+        await api.chats.download(m.id);
+        const topic = m.topic_id ?? undefined;
+        d({ type: 'messages', key: msgKey(m.chat_id, sRef.current.topics[m.chat_id] ? topic : undefined), messages: await api.chats.messages(m.chat_id, { limit: 80, topic_id: sRef.current.topics[m.chat_id] ? topic : undefined }) });
+      } catch (e) { fail(e); }
     },
-    openFile: (fileId) => { void openExternal(api.files.contentUrl(fileId)); },
+    openFile: (fileId) => { api.files.contentUrl(fileId).then(openExternal, fail); },
     addCtx: (chatId) => {
       const st = sRef.current;
       const chat = st.chats.find((c) => c.id === chatId);
-      d({ type: 'ui', patch: { panelOpen: true, view: 'agent' } });
+      d({ type: 'ui', patch: { panelOpen: true } });
       if (!chat) return;
       if (chat.secret) { d({ type: 'notice', text: chat.title + ' — maxfiy chat. Maxfiy chatlar agentga berilmaydi va indekslanmaydi.' }); return; }
       if (!chat.indexed) { d({ type: 'notice', text: chat.title + ' indeksdan chiqarilgan — agent uni ko‘rmaydi. Fayllar bo‘limida qayta yoqing.' }); return; }
@@ -387,7 +472,7 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
       const st = sRef.current;
       const prompt = text.trim();
       if (!prompt) return;
-      d({ type: 'ui', patch: { draft: '', view: 'agent' } });
+      d({ type: 'ui', patch: { draft: '', panelOpen: true } });
       try {
         if (st.ui.mode === 'auto') {
           const r = await api.rules.create({ text: prompt });
@@ -398,6 +483,22 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
         }
       } catch (e) { d({ type: 'ui', patch: { draft: prompt } }); fail(e); }
     },
+    ask: async (prompt, opts = {}) => {
+      const st = sRef.current;
+      const chat = opts.chatId ? st.chats.find((c) => c.id === opts.chatId) : undefined;
+      if (chat?.secret) { d({ type: 'notice', text: chat.title + ' — maxfiy chat. Agentga berilmaydi.', warn: true }); return; }
+      const ctx = chat && chat.indexed ? [chat.id] : st.ui.ctx.filter((id) => st.chats.some((c) => c.id === id && !c.secret));
+      d({ type: 'ui', patch: { panelOpen: true } });
+      try { d({ type: 'run', run: await api.runs.create(prompt, { mode: opts.mode || 'work', context: ctx }) }); } catch (e) { fail(e); }
+    },
+    sendLinked: async (chatId, fileId, name) => {
+      const topic = sRef.current.ui.chatId === chatId ? sRef.current.ui.topicId : null;
+      try {
+        const blob = await api.workspace.content(fileId);
+        d({ type: 'message', message: await api.chats.sendFile(chatId, blob, name, undefined, topic) });
+      } catch (e) { fail(e); }
+    },
+    go: (nav) => d({ type: 'ui', patch: { nav } }),
     decide: async (id, approve) => {
       try {
         await (approve ? api.approvals.approve(id) : api.approvals.reject(id));
@@ -415,7 +516,7 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
     },
     delegate: (t) => {
       const ctx = sRef.current.ui.ctx;
-      d({ type: 'ui', patch: { view: 'agent', mode: 'work', draft: t.title, ctx: t.source_chat && !ctx.includes(t.source_chat) ? [...ctx, t.source_chat] : ctx } });
+      d({ type: 'ui', patch: { panelOpen: true, mode: 'work', draft: t.title, ctx: t.source_chat && !ctx.includes(t.source_chat) ? [...ctx, t.source_chat] : ctx } });
     },
     toggleRule: async (r) => {
       try {
@@ -438,10 +539,10 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
       emailReset: async () => afterLogin(await api.telegram.loginEmailReset()),
       register: async (first, last) => afterLogin(await api.telegram.register(first, last)),
       logout: async () => {
-        try { d({ type: 'set', patch: { tg: await api.telegram.logout(), chats: [], messages: {} } }); } catch (e) { fail(e); }
+        try { d({ type: 'set', patch: { tg: await api.telegram.logout(), chats: [], messages: {}, topics: {} } }); } catch (e) { fail(e); }
       },
     },
-  }), [api, reload, openChat, fail, refreshFiles, refreshDash, setConn, afterLogin]);
+  }), [api, reload, openChat, openTopic, fail, refreshFiles, refreshDash, setConn, afterLogin]);
 
   return <StoreCtx.Provider value={{ s, d, act }}>{children}</StoreCtx.Provider>;
 }
@@ -458,7 +559,7 @@ export function useStore() {
 
 export const visibleChats = (s: State) => {
   const q = s.ui.search.trim().toLowerCase();
-  return s.chats.filter((c) => inFolder(c, s.ui.folder) && (!q || c.title.toLowerCase().includes(q)));
+  return s.chats.filter((c) => inFolder(c, s.ui.folder) && (!s.ui.onlyUnread || c.unread > 0) && (!q || c.title.toLowerCase().includes(q) || (c.last?.text || '').toLowerCase().includes(q)));
 };
 
 export { errText };

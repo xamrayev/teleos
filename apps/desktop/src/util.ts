@@ -43,8 +43,11 @@ export function initials(title: string): string {
   return ((words[0]?.[0] || '?') + (words[1]?.[0] || '')).toUpperCase();
 }
 
-export const COLORS = ['#e17076', '#7bc862', '#65aadd', '#a695e7', '#ee7aae', '#6ec9cb', '#faa774'];
-export const colorOf = (c: Pick<Chat, 'id' | 'color'>) => c.color || COLORS[[...c.id].reduce((a, ch) => a + ch.charCodeAt(0), 0) % COLORS.length];
+export const COLORS = ['#e5484d', '#30a46c', '#3e63dd', '#8e4ec6', '#d6409f', '#12a594', '#f76b15'];
+
+/** Forum mavzusi rangi: Telegram RGB butun sonini (masalan, 7322096) CSS rangiga aylantiradi. */
+export const topicColor = (n: number | null | undefined) => (n == null ? 'var(--accent)' : '#' + (n >>> 0).toString(16).padStart(6, '0').slice(-6));
+export const colorOf = (c: Pick<Chat, 'id' | 'color'>) => COLORS[[...c.id].reduce((a, ch) => a + ch.charCodeAt(0), 0) % COLORS.length];
 
 export function size(bytes?: number | null): string {
   if (bytes == null) return '';
@@ -55,7 +58,7 @@ export function size(bytes?: number | null): string {
 
 export const extOf = (name: string) => (name.includes('.') ? name.split('.').pop()!.toUpperCase().slice(0, 4) : 'FAYL');
 
-const MEDIA_LABEL: Record<string, string> = { photo: 'Rasm', video: 'Video', voice: 'Ovozli xabar', audio: 'Audio', sticker: 'Stiker' };
+const MEDIA_LABEL: Record<string, string> = { photo: 'Rasm', video: 'Video', animation: 'GIF', voice: 'Ovozli xabar', audio: 'Audio', sticker: 'Stiker' };
 export const mediaLabel = (m: Pick<Media, 'kind' | 'name'>) => (m.kind === 'document' || m.kind === 'other' ? m.name : MEDIA_LABEL[m.kind] || m.name);
 
 /** Chatlar ro'yxatidagi oxirgi xabar matni. */

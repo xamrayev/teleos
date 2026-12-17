@@ -22,7 +22,7 @@ agentos init            # ~/.agentos yaratadi, namunaviy sozlama va token
 agentos serve           # http://127.0.0.1:8710  (/docs — OpenAPI)
 ```
 
-Telegram adapteri standart holatda `mock`. Bu namunaviy chatlar bilan ishlaydi, haqiqiy akkaunt kerak emas.
+Telegram adapteri standart holatda `tdlib`: ilova faqat haqiqiy akkauntingiz ma'lumotlari bilan ishlaydi. Birinchi ishga tushirishda kirish oynasi telefon raqami, kod va (kerak bo'lsa) api_id/api_hash so'raydi.
 Haqiqiy akkaunt uchun asosiy adapter — `tdlib` (Telegram'ning rasmiy kutubxonasi; `tdjson` paketi bilan birga
 o'rnatiladi, Linux, Windows va macOS uchun tayyor yig'ilgan):
 
@@ -58,7 +58,7 @@ Testlar haqiqiy LLM'ga murojaat qilmaydi. `tests/fakes.py` dagi `FakeModel` oldi
 ## Desktop ilova
 
 Alohida dastur: o'z interfeysimiz (React) + Tauri 2 qobig'i + Python backend. Telegram'ga TDLib orqali ulanadi
-(`AGENTOS_TELEGRAM_ADAPTER=telethon` yoki `mock` bilan almashtirish mumkin).
+(`AGENTOS_TELEGRAM_ADAPTER=telethon` bilan almashtirish mumkin).
 
 ### Talablar
 - Node.js 20+, Rust (stable);
@@ -81,13 +81,16 @@ Qobiq nima qiladi:
 
 Birinchi ochilishda **Telegram'ga kirish** oynasi chiqadi: telefon → kod → (bo'lsa) bulutli parol.
 Birinchi marta `api_id` va `api_hash` ham so'raladi — ularni https://my.telegram.org → *API development tools* dan olasiz.
-Ular faqat shu kompyuterda, `~/.agentos/telegram/credentials.json` da saqlanadi.
+Ular faqat shu kompyuterda, OS kalit saqlagichida (macOS Keychain, Windows Credential Manager, Linux Secret Service) saqlanadi.
+TDLib bazasi ham tasodifiy kalit bilan shifrlanadi; kalit o'sha yerda turadi.
+
+LLM kalitini ham konfiguratsiya faylidan olib tashlash mumkin: `agentos.yaml` da `api_key: secret:llm-main` deb yozing
+va kalitni `keyring set agentos:$HOME/.agentos llm-main` bilan saqlang.
 
 Muhit o'zgaruvchilari:
 
 | O'zgaruvchi | Ma'nosi |
 |---|---|
-| `AGENTOS_TELEGRAM_ADAPTER=mock` | demo ma'lumotlar bilan (akkauntsiz) ishlash |
 | `AGENTOS_BIN` | `agentos` buyrug'ining to'liq yo'li (masalan, `backend/.venv/bin/agentos`) |
 | `AGENTOS_URL` + `AGENTOS_TOKEN` | backend'ni ishga tushirmasdan, allaqachon ishlab turganiga ulanish |
 | `AGENTOS_LLM_BASE_URL`, `AGENTOS_LLM_MODEL`, `AGENTOS_LLM_API_KEY` | model (backend'ga o'tadi) |

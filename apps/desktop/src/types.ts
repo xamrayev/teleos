@@ -1,11 +1,13 @@
 // Ilova turlari. Ma'lumot turlari backend bilan bir xil — ular SDK'dan olinadi.
 export type {
   AgentEvent, Approval, Artifact, Chat, FileRow, LoginState, Media, Message, Mode, Rule, Run, RunStatus, Source,
-  Step, Task, TelegramStatus,
+  Step, Task, TelegramStatus, Topic,
 } from '@agentos/sdk';
 
-export type FolderId = 'all' | 'personal' | 'groups' | 'channels';
-export type PanelView = 'agent' | 'tasks' | 'files' | 'dash' | 'auto';
+export type FolderId = 'all' | 'personal' | 'groups' | 'channels' | 'bots' | 'archive';
+/** Asosiy maydon: chatlar yoki ish bo'limlari (Disk, Fayllar, Vazifalar, Avtomat, Statistika). */
+export type Nav = 'chats' | 'disk' | 'files' | 'tasks' | 'auto' | 'dash';
+export type Theme = 'dark' | 'light' | 'system';
 
 export interface Notice {
   id: string;

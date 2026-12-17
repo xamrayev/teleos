@@ -13,16 +13,41 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from agents import (Agent, FunctionTool, MaxTurnsExceeded, ModelSettings, RunContextWrapper, RunHooks, Runner,
-                    RunState)
+                    RunConfig, RunState)
+from agents.run_config import CallModelData, ModelInputData
 from agents.models.interface import Model
 
-from ..storage import new_id, now
+from ..storage import new_id, now, now_ms
 from ..tools import Permission, ToolContext, ToolError, ToolSpec, to_text
 from .events import EventBus
 from .prompts import SUBAGENT, build_instructions
 
 if TYPE_CHECKING:
     from ..app import AgentOS
+
+from .summary import summarize  # noqa: E402
+
+KEEP_FULL_OUTPUTS = 3   # oxirgi shuncha tool natijasi modelga to'liq boradi
+OLD_OUTPUT_HEAD = 500   # undan eskilari — shu uzunlikdagi bosh qism + belgi
+
+
+def trim_old_outputs(data: CallModelData[Any]) -> ModelInputData:
+    """Har model chaqiruvida butun tarix qayta yuboriladi: eski katta tool natijalarini qisqartiramiz.
+
+    Checkpoint (RunState) o'zgarmaydi — faqat modelga ketadigan nusxa ixchamlanadi. Kerak bo'lsa agent tool'ni
+    qayta chaqiradi (system prompt shuni aytadi).
+    """
+    items = list(data.model_data.input)
+    outs = [i for i, it in enumerate(items) if isinstance(it, dict) and it.get("type") == "function_call_output"]
+    for i in outs[:-KEEP_FULL_OUTPUTS] if len(outs) > KEEP_FULL_OUTPUTS else []:
+        out = items[i].get("output")
+        if isinstance(out, str) and len(out) > OLD_OUTPUT_HEAD + 200:
+            short = out[:OLD_OUTPUT_HEAD] + f"\n…[eski natija qisqartirildi: {len(out)} belgi]"
+            if out.startswith("<untrusted"):
+                short += "\n</untrusted>"
+            items[i] = {**items[i], "output": short}
+    return ModelInputData(input=items, instructions=data.model_data.instructions)
+
 
 log = logging.getLogger("agentos.runtime")
 
@@ -153,7 +178,7 @@ class Runtime:
         self.events.emit(ap["run_id"], "approval.resolved", {"id": approval_id, "decision": decision})
         if ap["step_id"]:
             self.os.db.update("run_steps", ap["step_id"], {"status": "done" if approve else "rejected",
-                                                            "finished_at": now()})
+                                                            "finished_at": now_ms()})
         pending = self.os.db.one("SELECT COUNT(*) AS n FROM approvals WHERE run_id = ? AND status = 'pending'",
                                  [ap["run_id"]])
         if pending and pending["n"] == 0:
@@ -165,6 +190,21 @@ class Runtime:
         for run in self.os.db.all("SELECT id FROM runs WHERE status IN ('queued', 'running', 'paused')"):
             self.os.db.update("runs", run["id"], {"status": "failed", "error": "Ilova to'xtagani sababli uzildi",
                                                   "updated_at": now()})
+
+    def resume_orphans(self) -> list[str]:
+        """Barcha tasdiqlari hal qilingan, lekin davom ettirilmagan run'lar (masalan, qaror va qayta ishga tushish
+        orasida ilova yopilgan) — checkpoint'dan davom ettiriladi; checkpoint bo'lmasa, yakunlanadi."""
+        resumed: list[str] = []
+        rows = self.os.db.all(
+            "SELECT r.id, r.state FROM runs r WHERE r.status = 'awaiting_approval' AND NOT EXISTS "
+            "(SELECT 1 FROM approvals a WHERE a.run_id = r.id AND a.status = 'pending')")
+        for run in rows:
+            if run.get("state") and run["id"] not in self._tasks:
+                self._spawn(run["id"], None)
+                resumed.append(run["id"])
+            elif not run.get("state"):
+                self._set_status(run["id"], "failed", error="Ilova to'xtagani sababli uzildi")
+        return resumed
 
     async def shutdown(self) -> None:
         for task in list(self._tasks.values()):
@@ -206,12 +246,41 @@ class Runtime:
         if run["mode"] == "work":
             tools.append(self._subagent_tool(run["id"]))
         context_chats = [c for c in (self.os.db.get("chats", cid) for cid in ctx.context_chats) if c]
-        instructions = build_instructions(mode=run["mode"], context=context_chats,
+        instructions = build_instructions(mode=run["mode"], context=context_chats, recent=self._recent(context_chats),
                                           skills_index=self.os.skills.prompt_index(),
-                                          language=self.os.settings.agent.language)
+                                          language=self.os.settings.agent.language,
+                                          workspace=[w for w in self.os.workspace.linked.list() if w["enabled"]])
         agent = Agent[ToolContext](name="agentos", instructions=instructions, tools=tools, model=model,
                                    model_settings=settings)
         return agent, profile_name, getattr(model, "model", type(model).__name__)
+
+    RECENT_CHATS = 2      # shuncha chatgacha kontekst berilsa, oxirgi xabarlari promptga qo'shiladi
+    RECENT_MSGS = 8
+    RECENT_CHARS = 220
+
+    def _recent(self, chats: list[dict[str, Any]]) -> str:
+        """Kontekstdagi 1–2 chatning oxirgi xabarlari: agent odatda birinchi qadamda aynan shuni o'qiydi."""
+        if not chats or len(chats) > self.RECENT_CHATS:
+            return ""
+        blocks: list[str] = []
+        for c in chats:
+            if c.get("secret"):
+                continue
+            rows = self.os.db.all("SELECT id, author, out, date, text, media FROM messages WHERE chat_id = ? "
+                                  "ORDER BY date DESC, rowid DESC LIMIT ?", [c["id"], self.RECENT_MSGS])
+            lines = []
+            for m in reversed(rows):
+                text = " ".join((m.get("text") or "").split())
+                if len(text) > self.RECENT_CHARS:
+                    text = text[: self.RECENT_CHARS] + "…"
+                media = m.get("media") or {}
+                if media:
+                    text = (text + " " if text else "") + f"[{media.get('kind', 'fayl')}: {media.get('name', '')}]"
+                who = "Siz" if m.get("out") else (m.get("author") or "—")
+                lines.append(f"- {m['id']} · {(m.get('date') or '')[:16].replace('T', ' ')} · {who}: {text}")
+            if lines:
+                blocks.append(f"«{c['title']}» (id={c['id']}):\n" + "\n".join(lines))
+        return "\n".join(blocks)
 
     def _subagent_tool(self, run_id: str) -> FunctionTool:
         _, model, settings = self.model_provider("subagent")
@@ -228,6 +297,10 @@ class Runtime:
         registry = self.os.registry
         cfg = self.os.settings
         limit = cfg.agent.tool_result_max_chars
+        rejected: dict[str, str] = {}
+
+        def _key(a: dict[str, Any]) -> str:
+            return json.dumps(a, sort_keys=True, ensure_ascii=False)
         untrusted = bool(UNTRUSTED_TAGS & set(spec.tags)) or spec.source.startswith("mcp:")
 
         async def on_invoke(tool_ctx: RunContextWrapper[ToolContext], args_json: str) -> str:
@@ -237,6 +310,16 @@ class Runtime:
                 await gate.wait()  # pauza
             args = json.loads(args_json or "{}")
             step_id = self._step_start(run_id, "tool", spec, args)
+            if _key(args) in rejected:
+                err = rejected.pop(_key(args))
+                self._step_end(step_id, run_id, "error", err)
+                return f"XATO: {err}"
+            if registry.needs_approval(spec, cfg.permissions.modify, cfg.permissions.overrides) and spec.check:
+                try:  # tasdiqlangandan keyin ham holat o'zgargan bo'lishi mumkin
+                    spec.check(ctx, args)
+                except ToolError as exc:
+                    self._step_end(step_id, run_id, "error", str(exc))
+                    return f"XATO: {exc}"
             try:
                 result = await spec.invoke(ctx, args)
             except ToolError as exc:
@@ -247,13 +330,26 @@ class Runtime:
                 self._step_end(step_id, run_id, "error", f"{type(exc).__name__}: {exc}")
                 return f"XATO: {type(exc).__name__}: {exc}"
             text = to_text(result, limit)
-            self._step_end(step_id, run_id, "done", text[:500])
+            try:
+                brief = summarize(spec.name, args, result)
+            except Exception:  # noqa: BLE001 — xulosa ixtiyoriy
+                brief = ""
+            self._step_end(step_id, run_id, "done", brief or text[:160])
             if untrusted:
                 text = f'<untrusted source="{spec.name}">\n{text}\n</untrusted>'
             return text
 
-        async def needs_approval(_ctx: RunContextWrapper[Any], _args: dict[str, Any], _call_id: str) -> bool:
-            return registry.needs_approval(spec, cfg.permissions.modify, cfg.permissions.overrides)
+        async def needs_approval(wrap: RunContextWrapper[Any], args: dict[str, Any], _call_id: str) -> bool:
+            need = registry.needs_approval(spec, cfg.permissions.modify, cfg.permissions.overrides)
+            if need and spec.check is not None:
+                try:
+                    spec.check(wrap.context, args)
+                except ToolError as exc:
+                    # Noto'g'ri chaqiruv: tasdiq kartasi chiqarilmaydi, on_invoke xatoni qaytaradi va hech narsa
+                    # bajarmaydi (rejected to'plami — tekshiruvdan o'tmagan chaqiruv tasdiqsiz ishlamasligi uchun).
+                    rejected[_key(args)] = str(exc)
+                    return False
+            return need
 
         return FunctionTool(name=spec.name, description=spec.description, params_json_schema=spec.params_schema,
                             on_invoke_tool=on_invoke, strict_json_schema=False, needs_approval=needs_approval)
@@ -265,13 +361,13 @@ class Runtime:
         step = {"id": new_id("s"), "run_id": run_id, "seq": seq, "kind": kind,
                 "tool": spec.name if spec else None, "title": title or (spec.name if spec else kind),
                 "permission": self.os.registry.permission_of(spec).value if spec else None,
-                "status": status, "arguments": args, "started_at": now()}
+                "status": status, "arguments": args, "started_at": now_ms()}
         self.os.db.insert("run_steps", step)
         self.events.emit(run_id, "step.started", {"run_id": run_id, "step": step})
         return step["id"]
 
     def _step_end(self, step_id: str, run_id: str, status: str, preview: str) -> None:
-        self.os.db.update("run_steps", step_id, {"status": status, "result_preview": preview, "finished_at": now()})
+        self.os.db.update("run_steps", step_id, {"status": status, "result_preview": preview, "finished_at": now_ms()})
         self.events.emit(run_id, "step.finished", {"run_id": run_id, "step": self.os.db.get("run_steps", step_id)})
 
     async def _execute(self, run_id: str, prompt: str | None) -> None:
@@ -298,7 +394,8 @@ class Runtime:
                         state.reject(item)
                 inp = state
             result = await Runner.run(agent, inp, context=ctx, hooks=hooks,
-                                      max_turns=self.os.settings.agent.max_steps)
+                                      max_turns=self.os.settings.agent.max_steps,
+                                      run_config=RunConfig(call_model_input_filter=trim_old_outputs))
             if result.interruptions:
                 self._await_approval(run_id, ctx, result)
                 return

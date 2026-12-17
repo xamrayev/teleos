@@ -1,5 +1,5 @@
 /** Telegram Agent OS TypeScript SDK (docs/08-sdk.md). Brauzer, Tauri va Node 18+ da ishlaydi. */
-import type { AgentEvent, Approval, Chat, FileRow, Message, Mode, Rule, Run, SkillInfo, Task, TelegramStatus, ToolInfo } from './types.js';
+import type { AgentEvent, Approval, Chat, FileRow, LinkedFile, LinkedFolder, Message, Mode, Rule, Run, SkillInfo, Task, TelegramStatus, ToolInfo, Topic } from './types.js';
 
 export * from './types.js';
 
@@ -82,6 +82,19 @@ export class AgentOS {
     return (r.status === 204 ? undefined : await r.json()) as T;
   }
 
+  /** Fayl/rasmni token bilan (sarlavhada) oladi — token URL'ga tushmaydi. */
+  async blob(path: string, signal?: AbortSignal): Promise<Blob> {
+    const r = await this.f(this.baseUrl + path, { headers: this.headers(), signal });
+    if (!r.ok) throw toError(r.status, await r.text());
+    return r.blob();
+  }
+
+  /** Sarlavha bera olmaydigan joylar uchun (masalan, tizim brauzerida ochish) imzolangan havola. Token URL'ga tushmaydi. */
+  async signedUrl(path: string, ttl = 600): Promise<string> {
+    const r = await this.request<{ url: string }>('POST', '/v1/sign', { json: { path, ttl } });
+    return this.baseUrl + r.url;
+  }
+
   health() { return this.request<{ ok: boolean; version: string; telegram: string }>('GET', '/health'); }
 
   /** Umumiy hodisalar oqimi: run, tasdiq va Telegram hodisalari. `after` — oxirgi olingan hodisa id si. */
@@ -147,19 +160,51 @@ export class AgentOS {
   chats = {
     list: () => this.request<Chat[]>('GET', '/v1/chats'),
     get: (id: string) => this.request<Chat>('GET', `/v1/chats/${id}`),
-    messages: (id: string, q: { limit?: number; before?: string } = {}) => this.request<Message[]>('GET', `/v1/chats/${id}/messages`, { query: q }),
-    send: (id: string, text: string) => this.request<Message>('POST', `/v1/chats/${id}/messages`, { json: { text } }),
-    sendFile: (id: string, file: Blob, name: string, caption?: string) => {
+    messages: (id: string, q: { limit?: number; before?: string; topic_id?: number } = {}) => this.request<Message[]>('GET', `/v1/chats/${id}/messages`, { query: q }),
+    /** Forum guruhining mavzulari (oddiy chatda — bo'sh ro'yxat). */
+    topics: (id: string) => this.request<Topic[]>('GET', `/v1/chats/${id}/topics`),
+    send: (id: string, text: string, topicId?: number | null) => this.request<Message>('POST', `/v1/chats/${id}/messages`, { json: { text, topic_id: topicId ?? undefined } }),
+    sendFile: (id: string, file: Blob, name: string, caption?: string, topicId?: number | null) => {
       const fd = new FormData();
       fd.append('file', file, name);
       if (caption) fd.append('caption', caption);
+      if (topicId != null) fd.append('topic_id', String(topicId));
       return this.request<Message>('POST', `/v1/chats/${id}/files`, { body: fd });
     },
-    read: (id: string) => this.request<Chat>('POST', `/v1/chats/${id}/read`),
+    read: (id: string, topicId?: number | null) => this.request<Chat>('POST', `/v1/chats/${id}/read`, { query: { topic_id: topicId ?? undefined } }),
+    /** Xabardagi rasm/video kadri/stikerning ko'rinish rasmi. */
+    /** Chat ("c<id>") yoki foydalanuvchi ("u<id>") avatari — kichik rasm. */
+    avatar: (key: string, signal?: AbortSignal) => this.blob(`/v1/avatars/${encodeURIComponent(key)}`, signal),
+    preview: (messageId: string, signal?: AbortSignal) => this.blob(`/v1/messages/${encodeURIComponent(messageId)}/preview`, signal),
+    /** Xabardagi to'liq media fayli. */
+    media: (messageId: string, signal?: AbortSignal) => this.blob(`/v1/messages/${encodeURIComponent(messageId)}/media`, signal),
     update: (id: string, patch: { indexed?: boolean; muted?: boolean }) => this.request<Chat>('PATCH', `/v1/chats/${id}`, { json: patch }),
     /** Xabar ilovasini workspace'ning Inbox/ papkasiga oladi. */
     download: (messageId: string) => this.request<FileRow>('POST', `/v1/messages/${encodeURIComponent(messageId)}/download`),
   };
+
+  /** Kompyuterdan bog'langan papkalar — agent sozlamalaridagi «Workspace». */
+  workspace = {
+    folders: () => this.request<LinkedFolder[]>('GET', '/v1/workspace/folders'),
+    link: (path: string, opts: { name?: string; writable?: boolean } = {}) =>
+      this.request<LinkedFolder>('POST', '/v1/workspace/folders', { json: { path, ...opts } }),
+    update: (id: string, patch: { name?: string; writable?: boolean; enabled?: boolean }) =>
+      this.request<LinkedFolder>('PATCH', `/v1/workspace/folders/${encodeURIComponent(id)}`, { json: patch }),
+    /** Faqat bog'lanishni uzadi; diskdagi fayllarga tegilmaydi. */
+    unlink: (id: string) => this.request<{ ok: boolean }>('DELETE', `/v1/workspace/folders/${encodeURIComponent(id)}`),
+    rescan: (id: string) => this.request<LinkedFolder>('POST', `/v1/workspace/folders/${encodeURIComponent(id)}/rescan`),
+    search: (q: { q?: string; folder?: string; ext?: string; limit?: number } = {}) =>
+      this.request<LinkedFile[]>('GET', '/v1/workspace/search', { query: q }),
+    /** Fayl matni (DOCX/XLSX/PDF → Markdown). */
+    text: (id: string, maxChars = 20000) =>
+      this.request<{ id: string; name: string; text: string }>('GET', `/v1/workspace/files/${encodeURIComponent(id)}/text`, { query: { max_chars: maxChars } }),
+    content: (id: string, signal?: AbortSignal) => this.blob(`/v1/workspace/files/${encodeURIComponent(id)}/content`, signal),
+    /** Tizim ilovasida ochish uchun qisqa muddatli imzolangan havola. */
+    contentUrl: (id: string) => this.signedUrl(`/v1/workspace/files/${encodeURIComponent(id)}/content`),
+  };
+
+  /** Agent qaysi model bilan ishlayotgani (kalitlarsiz). */
+  agentInfo = () => this.request<{ profile: string | null; model: string | null; language: string; tools: number; skills: number | null }>('GET', '/v1/agent/info');
 
   files = {
     list: (q: { folder?: string; q?: string; tag?: string } = {}) => this.request<FileRow[]>('GET', '/v1/files', { query: q }),
@@ -167,7 +212,10 @@ export class AgentOS {
     get: (id: string) => this.request<FileRow>('GET', `/v1/files/${id}`),
     text: async (id: string) => (await this.request<{ text: string }>('GET', `/v1/files/${id}/text`)).text,
     versions: (id: string) => this.request<Record<string, unknown>[]>('GET', `/v1/files/${id}/versions`),
-    contentUrl: (id: string) => `${this.baseUrl}/v1/files/${id}/content${this.token ? `?token=${encodeURIComponent(this.token)}` : ''}`,
+    /** Fayl mazmuni (token sarlavhada). */
+    content: (id: string, signal?: AbortSignal) => this.blob(`/v1/files/${encodeURIComponent(id)}/content`, signal),
+    /** Tizim ilovasida ochish uchun: faqat shu faylga, qisqa muddat amal qiladigan imzolangan havola. */
+    contentUrl: (id: string) => this.signedUrl(`/v1/files/${encodeURIComponent(id)}/content`),
     upload: (file: Blob, name: string, folder = 'Inbox') => {
       const fd = new FormData();
       fd.append('file', file, name);

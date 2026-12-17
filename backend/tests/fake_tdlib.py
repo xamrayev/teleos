@@ -41,8 +41,10 @@ def _chat(cid: int, title: str, ctype: dict[str, Any], *, unread: int = 0, pinne
 
 class FakeTdLib:
     def __init__(self, files_dir: Path, *, password: str | None = None, authorized: bool = False,
-                 email_required: bool = False, registered: bool = True):
+                 email_required: bool = False, registered: bool = True, db_key: str | None = None):
         self.files_dir = files_dir
+        self.db_key = db_key  # None — baza hali yo'q; "" — shifrlanmagan baza
+        self.archived: set[int] = set()  # arxivdagi chatlar
         self.password = password
         self.email_required = email_required
         self.registered = registered
@@ -77,7 +79,16 @@ class FakeTdLib:
             self.next_client += 1
             return self.next_client
 
+    nested_docs = False  # True — TDLib 1.8.7x sxemasi (inputDocument ichida InputFile)
+
     def td_execute(self, request: bytes) -> bytes | None:
+        req = json.loads(request)
+        if req.get("@type") == "sendMessage":
+            doc = (req.get("input_message_content") or {}).get("document") or {}
+            if self.nested_docs and not isinstance(doc.get("document"), dict):
+                return json.dumps({"@type": "error", "code": 400, "message":
+                                   "Failed to parse JSON object as TDLib request: Expected Object, but receive Number"}).encode()
+            return json.dumps({"@type": "error", "code": 400, "message": "The method can't be executed synchronously"}).encode()
         return json.dumps({"@type": "ok"}).encode()
 
     def td_receive(self, timeout: float) -> bytes | None:
@@ -128,6 +139,11 @@ class FakeTdLib:
     def _setTdlibParameters(self, cid: int, req: dict[str, Any]) -> dict[str, Any]:
         if not req.get("api_id"):
             return {"@type": "error", "code": 400, "message": "Valid api_id must be provided"}
+        key = req.get("database_encryption_key", "")
+        if self.db_key is None:
+            self.db_key = key
+        elif key != self.db_key:
+            return {"@type": "error", "code": 401, "message": "Wrong database encryption key"}
         self._reply(cid, req, self.ok())
         if self.authorized:
             self._auth(cid, "authorizationStateReady")
@@ -209,7 +225,9 @@ class FakeTdLib:
         return self.ok()
 
     def _getChats(self, cid: int, req: dict[str, Any]) -> dict[str, Any]:
-        return {"@type": "chats", "total_count": len(self.chats), "chat_ids": list(self.chats)}
+        archive = req["chat_list"]["@type"] == "chatListArchive"
+        ids = [c for c in self.chats if (c in self.archived) == archive]
+        return {"@type": "chats", "total_count": len(ids), "chat_ids": ids}
 
     def _getChat(self, cid: int, req: dict[str, Any]) -> dict[str, Any]:
         return self.chats[req["chat_id"]]
@@ -235,7 +253,13 @@ class FakeTdLib:
         if content["@type"] == "inputMessageText":
             c = _text(content["text"]["text"])
         else:
-            name = Path(content["document"]["path"]).name
+            doc = content["document"]
+            if self.nested_docs:  # haqiqiy TDLib kabi: noto'g'ri sxema — fayl ko'rinmaydi
+                if doc.get("@type") != "inputDocument":
+                    self._reply(cid, req, {"@type": "error", "code": 400, "message": "InputFile is not specified"})
+                    return None
+                doc = doc["document"]
+            name = Path(doc["path"]).name
             c = _doc(name, 700 + final_id)
             if content.get("caption"):
                 c["caption"] = content["caption"]
@@ -259,8 +283,13 @@ class FakeTdLib:
         return {"@type": "file", "id": req["file_id"], "size": path.stat().st_size,
                 "local": {"path": str(path), "is_downloading_completed": True}}
 
+    def _setDatabaseEncryptionKey(self, cid: int, req: dict[str, Any]) -> dict[str, Any]:
+        self.db_key = req["new_encryption_key"]
+        return self.ok()
+
     def _logOut(self, cid: int, req: dict[str, Any]) -> dict[str, Any] | None:
         self.authorized = False
+        self.db_key = None
         self._reply(cid, req, self.ok())
         self._auth(cid, "authorizationStateLoggingOut")
         self._auth(cid, "authorizationStateClosed")

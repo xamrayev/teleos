@@ -1,11 +1,11 @@
-"""Mock rejim uchun namunaviy fayllar (haqiqiy DOCX/XLSX — agent ularni o'qiy oladi)."""
+"""Testlar uchun namunaviy workspace fayllari (haqiqiy DOCX/XLSX — agent ularni o'qiy oladi)."""
 
 from __future__ import annotations
 
 import tempfile
 from pathlib import Path
 
-from .store import Workspace
+from agentos.workspace.store import Workspace
 
 LOAD = [
     ("Algoritmlar", "Karimov B.", 160, 148),

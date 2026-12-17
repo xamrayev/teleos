@@ -47,7 +47,7 @@ permissions:
   #  move_file: ask
 
 telegram:
-  adapter: mock       # mock | telethon
+  adapter: tdlib      # tdlib (asosiy) | telethon (zaxira)
   # api_id: ${TG_API_ID}
   # api_hash: ${TG_API_HASH}
 

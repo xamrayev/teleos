@@ -1,6 +1,6 @@
-"""Mock adapter: haqiqiy akkauntsiz ishlab chiqish va testlar uchun.
+"""Testlar uchun soxta Telegram adapteri va namunaviy (to'qima) ma'lumotlar.
 
-Namunaviy ma'lumotlar `apps/desktop/src/data/mock.ts` bilan bir xil (to'qima).
+Ilovaning o'zida demo rejim yo'q: u faqat haqiqiy Telegram (TDLib yoki Telethon) bilan ishlaydi.
 """
 
 from __future__ import annotations
@@ -9,8 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from ..storage import Database, new_id, now
-from .gateway import LoginError, TelegramGateway
+from agentos.storage import Database, new_id, now
+from agentos.telegram.gateway import LoginError, TelegramGateway
 
 CHATS = [
     ("kafedra", "Kafedra — umumiy", "group", "24 a'zo", 0, 0, "#e17076"),
@@ -80,14 +80,18 @@ class MockTelegram(TelegramGateway):
         super().__init__(db)
         self.sent: list[dict[str, Any]] = []
 
-    async def send_message(self, chat_id: str, text: str) -> dict[str, Any]:
-        msg = self._store_outgoing(chat_id, text)
+    async def status(self) -> dict[str, Any]:
+        return {"adapter": self.name, "state": "ready", "user": {"name": "Test foydalanuvchi"}}
+
+    async def send_message(self, chat_id: str, text: str, topic_id: int | None = None) -> dict[str, Any]:
+        msg = self._store_outgoing(chat_id, text, topic_id=topic_id)
         self.sent.append(msg)
         return msg
 
-    async def send_file(self, chat_id: str, path: Path, caption: str | None = None) -> dict[str, Any]:
+    async def send_file(self, chat_id: str, path: Path, caption: str | None = None,
+                        topic_id: int | None = None) -> dict[str, Any]:
         row = self.db.one("SELECT id FROM files WHERE path = ?", [str(path)])
-        msg = self._store_outgoing(chat_id, caption, row["id"] if row else None, _media(path.name))
+        msg = self._store_outgoing(chat_id, caption, row["id"] if row else None, _media(path.name), topic_id=topic_id)
         self.sent.append(msg)
         return msg
 
@@ -112,3 +116,20 @@ class MockTelegram(TelegramGateway):
         path = dest_dir / name
         path.write_text(f"Mock fayl: {name}\n", encoding="utf-8")
         return path
+
+
+def seed_demo(aos: Any) -> None:
+    """Testlar uchun: workspace fayllari, chatlar, xabarlar va vazifalar."""
+    from .seed_files import seed_files
+
+    ids = seed_files(aos.workspace)
+    seed(aos.db, ids)
+    if not aos.db.one("SELECT 1 AS x FROM tasks LIMIT 1"):
+        for t in [
+            ("Yuklama hujjatini Rahimova D. ga yuborish", "Siz bergan va'da", "Juma", 1, "kafedra"),
+            ("Sprint hisobotini tayyorlash", "Javobsiz savol", "2 kundan beri", 2, "lms"),
+            ("Dekabr majlisiga ma'ruza tayyorlash", "Topshiriq", "20-dekabr", 1, "rektorat"),
+            ("Sobirova M. qo'llanmasiga taqriz yozish", "Siz bergan va'da", "23-dekabr", 0, "sobirova"),
+        ]:
+            aos.db.insert("tasks", {"id": new_id("t"), "title": t[0], "kind": t[1], "due": t[2], "urgency": t[3],
+                                    "status": "open", "source_chat": t[4], "created_at": now()})

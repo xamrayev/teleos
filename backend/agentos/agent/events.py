@@ -1,14 +1,21 @@
-"""Run hodisalari: bazaga yoziladi (Last-Event-ID bilan qayta ulanish) va jonli tinglovchilarga yuboriladi."""
+"""Hodisalar oqimi.
+
+- Run hodisalari bazaga yoziladi (Last-Event-ID bilan qayta ulanish, run tarixi).
+- Telegram hodisalari (`_tg`: yangi xabar, chat o'zgarishi) **diskka yozilmaydi**: ularda xabar matni bor,
+  jumladan maxfiy chatlarniki. Ular faqat xotiradagi halqa buferda turadi (qisqa uzilishdan keyin qayta o'ynatish uchun).
+"""
 
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+from collections import defaultdict, deque
 from typing import Any, AsyncIterator
 
 from ..storage import Database
 
 TERMINAL = {"done", "failed", "cancelled", "rejected"}
+EPHEMERAL = {"_tg"}          # diskka yozilmaydigan oqimlar
+RING_SIZE = 2000
 
 
 class EventBus:
@@ -16,11 +23,20 @@ class EventBus:
         self.db = db
         self._subs: dict[str, set[asyncio.Queue[dict[str, Any]]]] = defaultdict(set)
         self._global: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._ring: deque[dict[str, Any]] = deque(maxlen=RING_SIZE)
+        # Avvalgi versiyalar Telegram hodisalarini (maxfiy chat matni bilan) bazaga yozgan — tozalaymiz.
+        self.db.execute("DELETE FROM events WHERE run_id IN (%s)" % ",".join("?" * len(EPHEMERAL)), list(EPHEMERAL))
+        self._last = self.last_id()
 
     def emit(self, run_id: str, type_: str, data: dict[str, Any]) -> dict[str, Any]:
-        cur = self.db.execute("INSERT INTO events (run_id, type, data) VALUES (?, ?, json(?))",
-                              [run_id, type_, _json(data)])
-        ev = {"id": cur.lastrowid, "run_id": run_id, "type": type_, "data": data}
+        # Id'lar bitta hisoblagichdan: diskdagi va xotiradagi hodisalar bitta tartibda qayta o'ynatiladi.
+        self._last += 1
+        ev = {"id": self._last, "run_id": run_id, "type": type_, "data": data}
+        if run_id in EPHEMERAL:
+            self._ring.append(ev)
+        else:
+            self.db.execute("INSERT INTO events (id, run_id, type, data) VALUES (?, ?, ?, json(?))",
+                            [ev["id"], run_id, type_, _json(data)])
         for q in list(self._subs.get(run_id, ())) + list(self._global):
             q.put_nowait(ev)
         return ev
@@ -62,9 +78,11 @@ class EventBus:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._global.add(q)
         try:
-            last = self.last_id() if after is None else after
+            last = self._last if after is None else after
             if after is not None:
-                for ev in self.db.all("SELECT * FROM events WHERE id > ? ORDER BY id LIMIT 5000", [after]):
+                stored = self.db.all("SELECT * FROM events WHERE id > ? ORDER BY id LIMIT 5000", [after])
+                ring = [ev for ev in list(self._ring) if ev["id"] > after]
+                for ev in sorted(stored + ring, key=lambda e: e["id"]):
                     last = ev["id"]
                     yield ev
             while True:

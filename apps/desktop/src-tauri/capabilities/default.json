@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Asosiy oyna: fayllarni tizim ilovasida ochish",
-  "windows": ["main"],
-  "permissions": ["core:default", "opener:default"]
+  "description": "Asosiy oyna: fayllarni tizim ilovasida ochish, Workspace uchun papka tanlash",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "opener:default",
+    "dialog:allow-open"
+  ]
 }

@@ -91,7 +91,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
     if parent := os.environ.get("AGENTOS_PARENT_PID"):
         _exit_with_parent(int(parent))
     print(f"Agent OS: http://{host}:{port}  (OpenAPI: /docs)  token: {aos.settings.home / 'token'}")
-    uvicorn.run(create_app(aos, token), host=host, port=port, log_level="info")
+    # SSE oqimlari abadiy ochiq: ularni kutmasdan 3 soniyada yopamiz, aks holda to'xtatish osilib qoladi.
+    uvicorn.run(create_app(aos, token), host=host, port=port, log_level="info", timeout_graceful_shutdown=3)
 
 
 async def _run(args: argparse.Namespace) -> None:
@@ -206,9 +207,7 @@ async def _telegram_login(args: argparse.Namespace) -> None:  # pragma: no cover
     from .telegram import LoginError
 
     settings = load_settings(args.config, args.home)
-    if settings.telegram.adapter == "mock":
-        settings.telegram.adapter = "tdlib"
-    aos = AgentOS(settings, seed_demo=False)
+    aos = AgentOS(settings)
     tg = aos.telegram
     await tg.start()
     try:

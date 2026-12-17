@@ -143,3 +143,15 @@ def test_desktop_env_overrides(tmp_path, monkeypatch):
 
     monkeypatch.setenv("AGENTOS_TELEGRAM_ADAPTER", "telethon")
     assert load_settings(None, tmp_path).telegram.adapter == "telethon"
+
+
+async def test_telegram_events_are_not_written_to_disk(make_os):
+    """Telegram hodisalari (xabar matni bilan) faqat xotirada: events jadvaliga tushmaydi, lekin qayta o'ynatiladi."""
+    aos = make_os()
+    before = aos.runtime.events.last_id()
+    aos.telegram.receive("kafedra", "Rahimova D.", "maxfiy bo'lmasa ham diskka yozilmasin")
+    assert not aos.db.all("SELECT * FROM events WHERE run_id = '_tg'")
+    replay = aos.runtime.events.subscribe_all(after=before)
+    ev = await replay.__anext__()
+    assert ev["type"] == "message.new" and ev["data"]["message"]["text"].startswith("maxfiy")
+    await replay.aclose()

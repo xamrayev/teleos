@@ -3,7 +3,9 @@
 Asosiy adapter (desktop ilova shuni ishlatadi). Telethon adapteri zaxira sifatida qoladi.
 
 - Kirish ilovaning o'zidan: telefon → kod → (2FA bo'lsa) parol. api_id/api_hash konfiguratsiyada bo'lmasa,
-  kirish oynasida so'raladi va `~/.agentos/telegram/credentials.json` ga (0600) saqlanadi.
+  kirish oynasida so'raladi va OS kalit saqlagichiga (Keychain) yoziladi.
+- TDLib bazasi (sessiya, xabarlar keshi) tasodifiy kalit bilan shifrlanadi; kalit ham Keychain'da.
+  Eski shifrlanmagan baza birinchi ishga tushishda joyida shifrlanadi (sessiya saqlanadi).
 - TDLib ma'lumotlari: `~/.agentos/telegram/tdlib/` (o'z bazasi, fayllar keshi).
 - Chatlar va oxirgi xabarlar `Database` ga sinxronlanadi; yangi xabarlar `updateNewMessage` dan keladi.
 - **Maxfiy chatlar** (TDLib ularni qo'llaydi) foydalanuvchiga ko'rinadi, lekin bizning bazamizga yozilmaydi,
@@ -13,8 +15,10 @@ Asosiy adapter (desktop ilova shuni ishlatadi). Telethon adapteri zaxira sifatid
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import os
 import shutil
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -22,9 +26,13 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from ..secrets_store import SecretStore, open_store
 from ..storage import Database
-from .gateway import LoginError, TelegramGateway
+from .gateway import LoginError, TelegramGateway, _media_public
 from .tdclient import TdClient, TdError, TdLib, load_tdjson
+
+SECRET_CREDS = "telegram-api"      # {api_id, api_hash}
+SECRET_DB_KEY = "tdlib-db-key"     # TDLib bazasi shifrlash kaliti (base64, 32 bayt)
 
 log = logging.getLogger("agentos.telegram")
 
@@ -92,27 +100,88 @@ def _ts(unix: int | None) -> str:
     return datetime.fromtimestamp(unix or 0, UTC).isoformat(timespec="seconds")
 
 
+NO_NAME = {"", "—", None}
+DELETED = "O'chirilgan akkaunt"
+
+
+def user_name(u: dict[str, Any]) -> str:
+    """Telegram Desktop kabi: ism → @username → telefon → «O'chirilgan akkaunt»."""
+    name = " ".join(filter(None, [u.get("first_name"), u.get("last_name")])).strip()
+    if name:
+        return name
+    active = ((u.get("usernames") or {}).get("active_usernames") or [])
+    if active:
+        return "@" + active[0]
+    if u.get("phone_number"):
+        return "+" + str(u["phone_number"]).lstrip("+")
+    return DELETED if (u.get("type") or {}).get("@type") == "userTypeDeleted" else "Noma'lum foydalanuvchi"
+
+
 def _text(ft: dict[str, Any] | None) -> str | None:
     return (ft or {}).get("text") or None
+
+
+# Interfeysda ko'rsatiladigan rasm uchun eng katta tomon (to'liq rasm alohida, bosilganda ochiladi).
+PREVIEW_MAX = 1280
+_IMAGE_THUMBS = {"thumbnailFormatJpeg", "thumbnailFormatWebp", "thumbnailFormatPng"}
+
+
+def _sender_key(msg: dict[str, Any]) -> str | None:
+    s = msg.get("sender_id") or {}
+    if s.get("@type") == "messageSenderUser":
+        return f"u{s['user_id']}"
+    if s.get("@type") == "messageSenderChat":
+        return f"c{s['chat_id']}"
+    return None
+
+
+def _photo_sizes(photo: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(to'liq, ko'rinish) o'lchamlari: ko'rinish — PREVIEW_MAX dan oshmaydigan eng kattasi."""
+    sizes = sorted(photo.get("sizes") or [], key=lambda z: (z.get("width") or 0) * (z.get("height") or 0))
+    if not sizes:
+        return {}, {}
+    fit = [z for z in sizes if max(z.get("width") or 0, z.get("height") or 0) <= PREVIEW_MAX]
+    return sizes[-1], (fit[-1] if fit else sizes[0])
+
+
+def _thumb_id(obj: dict[str, Any]) -> int | None:
+    """Video/animatsiya/stiker kichik rasmi — faqat oddiy rasm formatida bo'lsa (mpeg4/tgs emas)."""
+    th = obj.get("thumbnail") or {}
+    if (th.get("format") or {}).get("@type") in _IMAGE_THUMBS:
+        return (th.get("file") or {}).get("id")
+    return None
+
+
+def _topic_of(msg: dict[str, Any]) -> int | None:
+    """Forum guruhidagi xabarning mavzu id'si (TDLib: message.topic_id = messageTopicForum)."""
+    t = msg.get("topic_id") or {}
+    if t.get("@type") == "messageTopicForum":
+        return t.get("forum_topic_id")
+    return None
 
 
 class TDLibTelegram(TelegramGateway):
     name = "tdlib"
 
     def __init__(self, db: Database, api_id: str | None, api_hash: str | None, data_dir: Path, *,
-                 sync_dialogs: int = 100, sync_messages: int = 200, auto_download_mb: float = 20,
-                 lib: TdLib | None = None):
+                 sync_dialogs: int = 5000, sync_messages: int = 200, auto_download_mb: float = 0,
+                 sync_history_chats: int = 100,
+                 lib: TdLib | None = None, secrets: SecretStore | None = None):
         super().__init__(db)
         data_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir = data_dir
-        self.creds_path = data_dir / "credentials.json"
-        if not (api_id and api_hash) and self.creds_path.exists():
-            saved = json.loads(self.creds_path.read_text())
-            api_id, api_hash = saved.get("api_id"), saved.get("api_hash")
+        self.creds_path = data_dir / "credentials.json"   # eski versiyalar (ochiq fayl) — Keychain'ga ko'chiriladi
+        self.secrets = secrets if secrets is not None else open_store(data_dir.parent)
+        if not (api_id and api_hash):
+            api_id, api_hash = self._load_credentials()
         self.api_id, self.api_hash = api_id, api_hash
+        self._reencrypt_to: str | None = None
         self.sync_dialogs, self.sync_messages = sync_dialogs, sync_messages
+        self.sync_history_chats = sync_history_chats
+        self._filled: set[str] = set()  # tarixi TDLib'dan to'ldirilgan chatlar (shu sessiyada)
         self.auto_download_bytes = int(auto_download_mb * 1024 * 1024)
         self._lib = lib
+        self._doc_nested: bool | None = None
         self.td: TdClient | None = None
         self._loop_task: asyncio.Task[None] | None = None
         self._sync_task: asyncio.Task[None] | None = None
@@ -123,13 +192,80 @@ class TDLibTelegram(TelegramGateway):
         self._me: dict[str, Any] | None = None
         self._error: str | None = None
         self._users: dict[int, str] = {}
+        self._bots: set[int] = set()
+        # avatarlar: "c<chat_id>" / "u<user_id>" → kichik rasm fayl id'si (TDLib). Fayl faqat so'ralganda yuklanadi.
+        self._photos: dict[str, int] = {}
         self._raw_types: dict[str, dict[str, Any]] = {}  # chat id → TDLib chat turi
+        self._forums: set[str] = set()                  # forum (mavzuli) guruhlar
+        self._topic_tasks: dict[str, asyncio.Task[None]] = {}
         self._secret: set[str] = set()                  # maxfiy chat id'lari
         self._secret_last: dict[str, dict[str, Any]] = {}  # maxfiy chatlarning oxirgi xabari (faqat xotirada)
         self._sent: dict[int, dict[str, Any] | Exception] = {}
         self._sent_waiters: dict[int, asyncio.Future[Any]] = {}
         self._logging_out = False
         self.on_media: Callable[[str], Awaitable[Any]] | None = None
+
+    # ================================================================ maxfiy qiymatlar
+    def _load_credentials(self) -> tuple[str | None, str | None]:
+        saved = self.secrets.get(SECRET_CREDS)
+        if saved:
+            d = json.loads(saved)
+            return d.get("api_id"), d.get("api_hash")
+        if self.creds_path.exists():  # eski ochiq fayldan ko'chirish
+            d = json.loads(self.creds_path.read_text())
+            try:
+                self._save_credentials(d.get("api_id"), d.get("api_hash"))
+                self.creds_path.unlink()
+                log.info("api_id/api_hash kalit saqlagichga ko'chirildi")
+            except Exception:  # noqa: BLE001 — saqlagich ishlamasa eski fayl qoladi
+                log.warning("api_hash'ni kalit saqlagichga ko'chirib bo'lmadi", exc_info=True)
+            return d.get("api_id"), d.get("api_hash")
+        return None, None
+
+    def _save_credentials(self, api_id: str | None, api_hash: str | None) -> None:
+        self.secrets.set(SECRET_CREDS, json.dumps({"api_id": api_id, "api_hash": api_hash}))
+
+    def _db_keys(self) -> list[str]:
+        """setTdlibParameters uchun sinab ko'riladigan kalitlar, ustuvorlik tartibida.
+
+        - Kalit bor: avval u, keyin bo'sh (shifrlash yarim yo'lda uzilgan bo'lsa).
+        - Kalit yo'q, baza yangi: yangi kalit yaratiladi.
+        - Kalit yo'q, eski shifrlanmagan baza: bo'sh kalit bilan ochiladi, keyin joyida shifrlanadi.
+        """
+        key = self.secrets.get(SECRET_DB_KEY)
+        if key:
+            return [key, ""]
+        new = base64.b64encode(os.urandom(32)).decode()
+        try:
+            self.secrets.set(SECRET_DB_KEY, new)
+        except Exception:  # noqa: BLE001
+            log.warning("Kalit saqlagich ishlamadi — TDLib bazasi shifrlanmaydi", exc_info=True)
+            return [""]
+        if (self.data_dir / "tdlib" / "td.binlog").exists():
+            self._reencrypt_to = new
+            return [""]
+        return [new]
+
+    async def _set_params(self, td: TdClient) -> None:
+        last: TdError | None = None
+        for key in self._db_keys():
+            try:
+                await td.call({**self._params(), "database_encryption_key": key})
+            except TdError as exc:
+                last = exc
+                if exc.code == 401:  # noto'g'ri kalit — keyingisi
+                    continue
+                raise
+            if self._reencrypt_to and key == "":
+                new, self._reencrypt_to = self._reencrypt_to, None
+                try:
+                    await td.call({"@type": "setDatabaseEncryptionKey", "new_encryption_key": new}, timeout=60)
+                    log.info("TDLib bazasi shifrlandi")
+                except (TdError, TimeoutError):
+                    log.warning("TDLib bazasini shifrlab bo'lmadi; keyingi ishga tushishda qayta uriniladi", exc_info=True)
+            return
+        assert last is not None
+        raise last
 
     # ================================================================ hayot tsikli
     async def start(self) -> None:
@@ -165,7 +301,7 @@ class TDLibTelegram(TelegramGateway):
         return {
             "@type": "setTdlibParameters", "use_test_dc": False,
             "database_directory": str(self.data_dir / "tdlib"), "files_directory": str(self.data_dir / "tdlib" / "files"),
-            "database_encryption_key": "", "use_file_database": True, "use_chat_info_database": True,
+            "use_file_database": True, "use_chat_info_database": True,
             "use_message_database": True, "use_secret_chats": True,
             "api_id": int(self.api_id or 0), "api_hash": self.api_hash or "",
             "system_language_code": "uz", "device_model": "Telegram Agent OS", "system_version": "",
@@ -191,19 +327,66 @@ class TDLibTelegram(TelegramGateway):
             self._connection = ev["state"]["@type"].removeprefix("connectionState")
         elif t == "updateUser":
             u = ev["user"]
-            self._users[u["id"]] = " ".join(filter(None, [u.get("first_name"), u.get("last_name")])) or "—"
+            self._users[u["id"]] = user_name(u)
+            small = ((u.get("profile_photo") or {}).get("small") or {}).get("id")
+            if small:
+                self._photos[f"u{u['id']}"] = small
+            else:
+                self._photos.pop(f"u{u['id']}", None)
+            is_bot = (u.get("type") or {}).get("@type") == "userTypeBot"
+            if is_bot:
+                self._bots.add(u["id"])
+            # shaxsiy chat id == foydalanuvchi id: nomsiz chat bo'lsa ismini, bot bo'lsa belgisini qo'yamiz
+            old = self.get_chat(str(u["id"]))
+            if old and old.get("type") == "personal":
+                fix: dict[str, Any] = {}
+                if old.get("title") in NO_NAME:
+                    fix["title"] = self._users[u["id"]]
+                if bool(old.get("bot")) != is_bot:
+                    fix["bot"] = int(is_bot)
+                if fix:
+                    self._patch_chat(u["id"], fix)
         elif t == "updateNewChat":
             self._upsert_chat(ev["chat"])
+        elif t == "updateChatPhoto":
+            small = ((ev.get("photo") or {}).get("small") or {}).get("id")
+            if small:
+                self._photos[f"c{ev['chat_id']}"] = small
+            else:
+                self._photos.pop(f"c{ev['chat_id']}", None)
+            self._patch_chat(ev["chat_id"], {"photo": int(bool(small))})
         elif t == "updateChatTitle":
             self._patch_chat(ev["chat_id"], {"title": ev["title"]})
         elif t == "updateChatReadInbox":
             self._patch_chat(ev["chat_id"], {"unread": ev.get("unread_count", 0)})
         elif t == "updateChatPosition":
             pos = ev.get("position") or {}
-            if (pos.get("list") or {}).get("@type") == "chatListMain":
-                self._patch_chat(ev["chat_id"], {"pinned": int(bool(pos.get("is_pinned")))})
+            lst = (pos.get("list") or {}).get("@type")
+            listed = str(pos.get("order", "0")) != "0"
+            if lst == "chatListMain":
+                fields = {"pinned": int(bool(pos.get("is_pinned")) and listed)}
+                if listed:
+                    fields["archived"] = 0
+                self._patch_chat(ev["chat_id"], fields)
+            elif lst == "chatListArchive":
+                self._patch_chat(ev["chat_id"], {"archived": int(listed)})
         elif t == "updateChatNotificationSettings":
             self._patch_chat(ev["chat_id"], {"muted": int((ev["notification_settings"] or {}).get("mute_for", 0) > 0)})
+        elif t == "updateSupergroup":
+            await self._on_supergroup(ev["supergroup"])
+        elif t == "updateForumTopicInfo":
+            info = ev["info"]
+            self._upsert_topic(str(info["chat_id"]), {"info": info}, emit=True)
+        elif t == "updateForumTopic":
+            cid, tid = str(ev["chat_id"]), ev.get("forum_topic_id")
+            fields: dict[str, Any] = {}
+            if "is_pinned" in ev:
+                fields["pinned"] = int(bool(ev["is_pinned"]))
+            if "unread_count" in ev:
+                fields["unread"] = ev["unread_count"]
+            if tid is not None and fields and self.db.get("topics", f"{cid}:{tid}"):
+                self.db.update("topics", f"{cid}:{tid}", fields)
+                self._emit_topic(cid, tid)
         elif t == "updateNewMessage":
             msg = ev["message"]
             if msg.get("sending_state"):  # yuborilayotgan vaqtinchalik xabar — yakuniysini kutamiz
@@ -234,7 +417,7 @@ class TDLibTelegram(TelegramGateway):
         self._auth_info = state
         if self._auth == "authorizationStateWaitTdlibParameters":
             try:
-                await td.call(self._params())
+                await self._set_params(td)
             except TdError as exc:
                 self._error = _err(exc).args[0]
         elif self._auth == "authorizationStateReady":
@@ -306,8 +489,7 @@ class TDLibTelegram(TelegramGateway):
                 raise LoginError("api_id faqat raqamlardan iborat bo'ladi")
             changed = (str(api_id).strip(), api_hash.strip()) != (self.api_id, self.api_hash)
             self.api_id, self.api_hash = str(api_id).strip(), api_hash.strip()
-            self.creds_path.write_text(json.dumps({"api_id": self.api_id, "api_hash": self.api_hash}))
-            self.creds_path.chmod(0o600)
+            self._save_credentials(self.api_id, self.api_hash)
             if changed and self.td is not None and not self.td.closed:
                 await self.stop()
                 self.td = None
@@ -411,10 +593,13 @@ class TDLibTelegram(TelegramGateway):
     def _wipe(self) -> None:
         """Chiqishda bu akkauntning chat va xabarlarini bazadan o'chiradi (workspace fayllari qoladi)."""
         self.db.execute("DELETE FROM messages")
+        self.db.execute("DELETE FROM topics")
         self.db.execute("DELETE FROM chats")
+        self._forums.clear()
         self._secret.clear()
         self._secret_last.clear()
         self._users.clear()
+        self._bots.clear()
 
     # ================================================================== sinxronlash
     async def _sync_safe(self) -> None:
@@ -425,23 +610,41 @@ class TDLibTelegram(TelegramGateway):
         except Exception:
             log.exception("TDLib sinxronizatsiyasi to'xtadi")
 
+    async def _list_ids(self, td: TdClient, kind: str) -> list[int]:
+        """Ro'yxatdagi barcha chatlar: loadChats'ni 404 (hammasi yuklandi) gacha takrorlaydi."""
+        lst = {"@type": kind}
+        seen = -1
+        while True:
+            try:
+                await td.call({"@type": "loadChats", "chat_list": lst, "limit": 100}, timeout=60)
+            except TdError as exc:
+                if exc.code == 404:
+                    break
+                raise
+            n = len((await td.call({"@type": "getChats", "chat_list": lst, "limit": self.sync_dialogs}))["chat_ids"])
+            if n >= self.sync_dialogs or n == seen:
+                break
+            seen = n
+        return (await td.call({"@type": "getChats", "chat_list": lst, "limit": self.sync_dialogs})).get("chat_ids", [])
+
     async def sync(self) -> None:
         td = await self._td()
-        try:
-            await td.call({"@type": "loadChats", "chat_list": {"@type": "chatListMain"}, "limit": self.sync_dialogs})
-        except TdError as exc:
-            if exc.code != 404:  # 404 — hammasi allaqachon yuklangan
-                raise
-        res = await td.call({"@type": "getChats", "chat_list": {"@type": "chatListMain"}, "limit": self.sync_dialogs})
-        ids = res.get("chat_ids", [])
-        for cid in ids:
+        main = await self._list_ids(td, "chatListMain")
+        archive = [c for c in await self._list_ids(td, "chatListArchive") if c not in set(main)]
+        ids = main + archive
+        for i, cid in enumerate(ids):
             self._upsert_chat(await td.call({"@type": "getChat", "chat_id": cid}), emit=False)
+            await self._fill_title(td, cid)
             await self._fill_subtitle(td, cid)
+            if i and i % 100 == 0:  # katta akkauntda ro'yxat bosqichma-bosqich ko'rinsin
+                self.emit("chats.synced", {"count": i})
         self.emit("chats.synced", {"count": len(ids)})
-        for cid in ids:
+        # Tarix: faqat eng faol chatlar oldindan; qolganlari ochilganda (history()) olinadi.
+        for cid in main[: self.sync_history_chats]:
             if str(cid) in self._secret:
                 continue
             await self._load_history(td, cid, self.sync_messages)
+            self._filled.add(str(cid))
             if (chat := self.get_chat(str(cid))):
                 self.emit("chat.updated", {"chat": chat})
 
@@ -469,6 +672,7 @@ class TDLibTelegram(TelegramGateway):
                 sg = await td.call({"@type": "getSupergroup", "supergroup_id": typ["supergroup_id"]})
                 n = sg.get("member_count") or 0
                 sub = f"{n} obunachi" if typ.get("is_channel") else f"{n} a'zo"
+                await self._set_forum(td, str(chat_id), bool(sg.get("is_forum")))
             elif t == "chatTypeBasicGroup":
                 bg = await td.call({"@type": "getBasicGroup", "basic_group_id": typ["basic_group_id"]})
                 sub = f"{bg.get('member_count', 0)} a'zo"
@@ -495,17 +699,52 @@ class TDLibTelegram(TelegramGateway):
             if chat.get("last_message"):
                 self._remember_secret_last(chat["last_message"])
         old = self.get_chat(cid) or {}
-        pinned = any(p.get("is_pinned") for p in chat.get("positions") or []
-                     if (p.get("list") or {}).get("@type") == "chatListMain")
+        positions = [p for p in chat.get("positions") or [] if str(p.get("order", "1")) != "0"]
+        pinned = any(p.get("is_pinned") for p in positions if (p.get("list") or {}).get("@type") == "chatListMain")
+        in_main = any((p.get("list") or {}).get("@type") == "chatListMain" for p in positions)
+        archived = any((p.get("list") or {}).get("@type") == "chatListArchive" for p in positions) and not in_main
+        small = ((chat.get("photo") or {}).get("small") or {}).get("id")
+        if small:
+            self._photos["c" + cid] = small
         self.db.insert("chats", {
-            "id": cid, "tg_id": cid, "title": chat.get("title") or "—", "type": typ,
+            "id": cid, "tg_id": cid, "type": typ,
+            "title": chat.get("title") or (old.get("title") if old.get("title") not in NO_NAME else None)
+            or self._users.get(ctype.get("user_id") or 0) or "—",
             "subtitle": old.get("subtitle") or ("maxfiy chat" if secret else ""),
             "secret": int(secret), "muted": int((chat.get("notification_settings") or {}).get("mute_for", 0) > 0),
             "unread": chat.get("unread_count", 0), "color": old.get("color") or COLORS[abs(chat["id"]) % len(COLORS)],
             "indexed": 0 if secret else old.get("indexed", 1), "pinned": int(pinned),
+            "forum": int(cid in self._forums) if cid in self._forums else old.get("forum"),
+            "archived": int(archived) if positions else old.get("archived", 0),
+            "bot": int((ctype.get("user_id") or 0) in self._bots or bool(old.get("bot"))) if t == "chatTypePrivate" else 0,
+            "photo": int(bool(small)) if "photo" in chat else old.get("photo", 0),
         }, replace=True)
         if emit:
             self.emit("chat.updated", {"chat": self.get_chat(cid)})
+
+    async def _fill_title(self, td: TdClient, cid: int) -> None:
+        """Bo'sh nomli shaxsiy chat (o'chirilgan akkaunt yoki bot) — foydalanuvchidan nom olamiz."""
+        row = self.get_chat(str(cid)) or {}
+        uid = (self._raw_types.get(str(cid)) or {}).get("user_id")
+        if not uid:
+            return
+        if row.get("title") in NO_NAME or uid not in self._users:
+            try:
+                u = await td.call({"@type": "getUser", "user_id": uid})
+            except TdError:
+                return
+            self._users[uid] = user_name(u)
+            fix: dict[str, Any] = {"bot": int((u.get("type") or {}).get("@type") == "userTypeBot")}
+            if fix["bot"]:
+                self._bots.add(uid)
+            if row.get("title") in NO_NAME:
+                fix["title"] = self._users[uid]
+            self.db.update("chats", str(cid), fix)
+        if uid not in self._users:
+            return
+        # ilgari «—» bilan yozilgan xabar mualliflari
+        self.db.execute("UPDATE messages SET author = ? WHERE chat_id = ? AND out = 0 AND author IN ('', '—')",
+                        [self._users[uid], str(cid)])
 
     def _patch_chat(self, chat_id: int, fields: dict[str, Any]) -> None:
         cid = str(chat_id)
@@ -513,14 +752,130 @@ class TDLibTelegram(TelegramGateway):
             self.db.update("chats", cid, fields)
             self.emit("chat.updated", {"chat": self.get_chat(cid)})
 
+    # ============================================================ forum mavzulari
+    async def _set_forum(self, td: TdClient, cid: str, is_forum: bool) -> None:
+        was = cid in self._forums
+        if is_forum:
+            self._forums.add(cid)
+        else:
+            self._forums.discard(cid)
+        if self.get_chat(cid) and (was != is_forum or (self.get_chat(cid) or {}).get("forum") != int(is_forum)):
+            self.db.update("chats", cid, {"forum": int(is_forum)})
+        if is_forum and not was:
+            await self._sync_topics(td, cid)
+
+    async def _on_supergroup(self, sg: dict[str, Any]) -> None:
+        """Guruh forumga aylantirilsa yoki aksincha — chat belgisini va mavzularni yangilaydi."""
+        for cid, typ in list(self._raw_types.items()):
+            if typ.get("@type") == "chatTypeSupergroup" and typ.get("supergroup_id") == sg.get("id") \
+                    and not typ.get("is_channel"):
+                is_forum = bool(sg.get("is_forum"))
+                if is_forum == (cid in self._forums):
+                    continue
+                if is_forum and self._auth == "authorizationStateReady" and self.td and not self.td.closed:
+                    self._forums.discard(cid)
+                    self._spawn_topics(cid, self._set_forum(self.td, cid, True))
+                else:
+                    self._forums.discard(cid)
+                    self.db.update("chats", cid, {"forum": 0})
+                if (chat := self.get_chat(cid)):
+                    self.emit("chat.updated", {"chat": chat})
+
+    def _spawn_topics(self, cid: str, coro: Awaitable[None]) -> None:
+        old = self._topic_tasks.get(cid)
+        if old and not old.done():
+            old.cancel()
+
+        async def run() -> None:
+            try:
+                await coro
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Forum mavzulari yuklanmadi: %s", cid)
+
+        self._topic_tasks[cid] = asyncio.create_task(run())
+
+    async def _sync_topics(self, td: TdClient, cid: str, limit: int = 300) -> None:
+        """Forum mavzularini (getForumTopics) bazaga yozadi; har birining oxirgi xabari ham saqlanadi."""
+        offset = {"offset_date": 0, "offset_message_id": 0, "offset_forum_topic_id": 0}
+        seen = 0
+        while seen < limit:
+            try:
+                res = await td.call({"@type": "getForumTopics", "chat_id": int(cid), "query": "",
+                                     **offset, "limit": min(100, limit - seen)})
+            except TdError as exc:
+                log.warning("getForumTopics %s: %s", cid, exc.message)
+                return
+            topics = res.get("topics") or []
+            if not topics:
+                break
+            for ft in topics:
+                self._upsert_topic(cid, ft, sort=seen, emit=False)
+                seen += 1
+                if ft.get("last_message"):
+                    await self._store(ft["last_message"], live=False)
+            nxt = {"offset_date": res.get("next_offset_date", 0),
+                   "offset_message_id": res.get("next_offset_message_id", 0),
+                   "offset_forum_topic_id": res.get("next_offset_forum_topic_id", 0)}
+            if not any(nxt.values()) or nxt == offset:
+                break
+            offset = nxt
+        self.emit("topics.synced", {"chat_id": cid, "count": seen})
+
+    def _upsert_topic(self, cid: str, ft: dict[str, Any], *, sort: int | None = None, emit: bool = True) -> None:
+        """`forumTopic` (yoki faqat `{"info": forumTopicInfo}`) ni bazaga yozadi."""
+        info = ft.get("info") or {}
+        tid = info.get("forum_topic_id")
+        if tid is None:
+            return
+        tid_s = f"{cid}:{tid}"
+        old = self.db.get("topics", tid_s) or {}
+        icon = info.get("icon") or {}
+        row = {
+            "id": tid_s, "chat_id": cid, "topic_id": tid, "name": info.get("name") or old.get("name") or "—",
+            "icon_color": icon.get("color", old.get("icon_color")),
+            "icon_emoji": str(icon["custom_emoji_id"]) if icon.get("custom_emoji_id") else old.get("icon_emoji"),
+            "is_general": int(bool(info.get("is_general", old.get("is_general", 0)))),
+            "is_closed": int(bool(info.get("is_closed", old.get("is_closed", 0)))),
+            "is_hidden": int(bool(info.get("is_hidden", old.get("is_hidden", 0)))),
+            "pinned": int(bool(ft.get("is_pinned", old.get("pinned", 0)))),
+            "unread": ft.get("unread_count", old.get("unread", 0)) or 0,
+            "sort": sort if sort is not None else old.get("sort", 0),
+        }
+        self.db.insert("topics", row, replace=True)
+        if cid not in self._forums:
+            self._forums.add(cid)
+            if self.get_chat(cid):
+                self.db.update("chats", cid, {"forum": 1})
+        if emit:
+            self._emit_topic(cid, tid)
+
+    def _emit_topic(self, cid: str, tid: int) -> None:
+        topic = next((t for t in self.list_topics(cid) if t["topic_id"] == tid), None)
+        if topic:
+            self.emit("topic.updated", {"topic": topic})
+
+    def _general_topic(self, cid: str, tid: int) -> bool:
+        row = self.db.get("topics", f"{cid}:{tid}")
+        return bool(row and row["is_general"])
+
     # ================================================================== xabarlar
     def _content(self, c: dict[str, Any], message_id: int) -> tuple[str | None, dict[str, Any] | None]:
         t = c.get("@type")
         caption = _text(c.get("caption"))
 
-        def media(kind: str, f: dict[str, Any], name: str | None, mime: str | None) -> dict[str, Any]:
-            return {"kind": kind, "name": name or f"{kind}_{message_id}", "size": f.get("size") or f.get("expected_size"),
-                    "mime": mime, "td_file_id": f.get("id")}
+        def media(kind: str, f: dict[str, Any], name: str | None, mime: str | None, *, preview: int | None = None,
+                  w: int | None = None, h: int | None = None, mini: dict[str, Any] | None = None) -> dict[str, Any]:
+            out = {"kind": kind, "name": name or f"{kind}_{message_id}", "size": f.get("size") or f.get("expected_size"),
+                   "mime": mime, "td_file_id": f.get("id")}
+            if preview:
+                out["td_preview_id"] = preview
+            if w and h:
+                out["w"], out["h"] = w, h
+            if mini and mini.get("data"):
+                out["mini"] = mini["data"]  # base64 JPEG (~40px) — rasm yuklanguncha xira fon
+            return out
 
         if t == "messageText":
             return _text(c.get("text")), None
@@ -528,13 +883,17 @@ class TDLibTelegram(TelegramGateway):
             d = c["document"]
             return caption, media("document", d["document"], d.get("file_name"), d.get("mime_type"))
         if t == "messagePhoto":
-            sizes = (c.get("photo") or {}).get("sizes") or []
-            f = sizes[-1]["photo"] if sizes else {}
-            return caption, media("photo", f, f"photo_{message_id}.jpg", "image/jpeg")
+            photo = c.get("photo") or {}
+            full, prev = _photo_sizes(photo)
+            return caption, media("photo", full.get("photo") or {}, f"photo_{message_id}.jpg", "image/jpeg",
+                                  preview=(prev.get("photo") or {}).get("id"), w=full.get("width"), h=full.get("height"),
+                                  mini=photo.get("minithumbnail"))
         if t in ("messageVideo", "messageAnimation"):
             key = "video" if t == "messageVideo" else "animation"
             v = c[key]
-            return caption, media("video", v[key], v.get("file_name"), v.get("mime_type"))
+            return caption, media("video" if key == "video" else "animation", v[key], v.get("file_name"),
+                                  v.get("mime_type"), preview=_thumb_id(v), w=v.get("width"), h=v.get("height"),
+                                  mini=v.get("minithumbnail"))
         if t == "messageAudio":
             a = c["audio"]
             return caption, media("audio", a["audio"], a.get("file_name") or a.get("title"), a.get("mime_type"))
@@ -543,10 +902,15 @@ class TDLibTelegram(TelegramGateway):
             return caption, media("voice", v["voice"], f"voice_{message_id}.ogg", v.get("mime_type"))
         if t == "messageVideoNote":
             v = c["video_note"]
-            return None, media("video", v["video"], f"video_{message_id}.mp4", "video/mp4")
+            n = v.get("length")
+            return None, media("video", v["video"], f"video_{message_id}.mp4", "video/mp4", preview=_thumb_id(v),
+                               w=n, h=n, mini=v.get("minithumbnail"))
         if t == "messageSticker":
             s = c["sticker"]
-            return s.get("emoji") or None, media("sticker", s["sticker"], f"sticker_{message_id}.webp", None)
+            static = (s.get("format") or {}).get("@type") == "stickerFormatWebp"
+            return s.get("emoji") or None, media(
+                "sticker", s["sticker"], f"sticker_{message_id}.webp", "image/webp" if static else None,
+                preview=(s["sticker"].get("id") if static else _thumb_id(s)), w=s.get("width"), h=s.get("height"))
         if t == "messagePoll":
             return "📊 " + (_text((c.get("poll") or {}).get("question")) or "so'rovnoma"), None
         return f"[{SERVICE.get(t, 'xabar')}]", None
@@ -560,10 +924,10 @@ class TDLibTelegram(TelegramGateway):
             if uid not in self._users and self.td and not self.td.closed:
                 try:
                     u = await self.td.call({"@type": "getUser", "user_id": uid})
-                    self._users[uid] = " ".join(filter(None, [u.get("first_name"), u.get("last_name")])) or "—"
+                    self._users[uid] = user_name(u)
                 except TdError:
-                    self._users[uid] = "—"
-            return self._users.get(uid, "—")
+                    self._users[uid] = "Noma'lum foydalanuvchi"
+            return self._users.get(uid, "Noma'lum foydalanuvchi")
         if s.get("@type") == "messageSenderChat":
             return (self.get_chat(str(s["chat_id"])) or {}).get("title") or "—"
         return "—"
@@ -574,13 +938,13 @@ class TDLibTelegram(TelegramGateway):
         reply = (msg.get("reply_to") or {}).get("message_id")
         return {"id": f"{cid}:{msg['id']}", "chat_id": cid, "tg_id": str(msg["id"]), "author": await self._author(msg),
                 "out": int(bool(msg.get("is_outgoing"))), "date": _ts(msg.get("date")), "text": text, "media": media,
-                "reply_to": f"{cid}:{reply}" if reply else None}
+                "reply_to": f"{cid}:{reply}" if reply else None, "topic_id": _topic_of(msg), "sender_id": _sender_key(msg)}
 
     def _remember_secret_last(self, msg: dict[str, Any]) -> None:
         text, media = self._content(msg.get("content") or {}, msg["id"])
         self._secret_last[str(msg["chat_id"])] = {
             "id": f"{msg['chat_id']}:{msg['id']}", "text": text, "date": _ts(msg.get("date")),
-            "out": int(bool(msg.get("is_outgoing"))), "author": None, "media": media}
+            "out": int(bool(msg.get("is_outgoing"))), "author": None, "media": _media_public(media)}
 
     async def _store(self, msg: dict[str, Any], live: bool) -> dict[str, Any] | None:
         cid = str(msg["chat_id"])
@@ -599,10 +963,42 @@ class TDLibTelegram(TelegramGateway):
                     self._upsert_chat(await self.td.call({"@type": "getChat", "chat_id": msg["chat_id"]}), emit=False)
                 except TdError:
                     pass
-            return self.ingest(row)
-        if not self.db.get("messages", row["id"]):
+            stored = self.ingest(row)
+            if stored and row["topic_id"] is not None and self.db.get("topics", f"{cid}:{row['topic_id']}"):
+                if not row["out"]:
+                    self.db.execute("UPDATE topics SET unread = unread + 1 WHERE id = ?", [f"{cid}:{row['topic_id']}"])
+                self._emit_topic(cid, row["topic_id"])
+            return stored
+        old = self.db.get("messages", row["id"])
+        if not old:
             self.db.insert("messages", row)
+        else:
+            self._refresh_row(old, row)
         return row
+
+    def _refresh_row(self, old: dict[str, Any], row: dict[str, Any]) -> None:
+        """Qayta sinxronda mavjud xabarning media (ko'rinish rasmi, o'lcham) va mavzu ma'lumotini yangilaydi.
+
+        Avvalgi versiyalarda saqlangan xabarlarda `td_preview_id`/`mini` yo'q edi; yuklab olingan fayl havolasi saqlanadi.
+        """
+        fields: dict[str, Any] = {}
+        if row.get("topic_id") is not None and old.get("topic_id") != row["topic_id"]:
+            fields["topic_id"] = row["topic_id"]
+        if row.get("sender_id") and old.get("sender_id") != row["sender_id"]:
+            fields["sender_id"] = row["sender_id"]
+        new_media = row.get("media")
+        if new_media:
+            prev = old.get("media")
+            if isinstance(prev, str):
+                prev = json.loads(prev) if prev else None
+            merged = dict(new_media)
+            for k in ("downloaded", "file_id", "folder"):
+                if prev and prev.get(k):
+                    merged[k] = prev[k]
+            if merged != prev:
+                fields["media"] = merged
+        if fields:
+            self.db.update("messages", row["id"], fields)
 
     def list_chats(self, include_secret: bool = False) -> list[dict[str, Any]]:
         rows = super().list_chats(include_secret)
@@ -613,15 +1009,106 @@ class TDLibTelegram(TelegramGateway):
             rows.sort(key=lambda r: (r.get("pinned") or 0, r["last"]["date"] if r.get("last") else ""), reverse=True)
         return rows
 
-    async def history(self, chat_id: str, limit: int = 50, before: str | None = None) -> list[dict[str, Any]]:
+    async def history(self, chat_id: str, limit: int = 50, before: str | None = None,
+                      topic_id: int | None = None) -> list[dict[str, Any]]:
+        if topic_id is not None and chat_id not in self._secret:
+            await self._fill_topic(chat_id, topic_id, limit, before)
         if chat_id not in self._secret:
-            return await super().history(chat_id, limit, before)
+            if topic_id is None and before is None and chat_id not in self._filled and self.td and not self.td.closed:
+                # Oldindan sinxronlanmagan chat: birinchi ochilishda tarixni TDLib'dan olamiz.
+                self._filled.add(chat_id)
+                try:
+                    await self._load_history(self.td, int(chat_id), max(limit, 50))
+                except (TdError, ValueError):
+                    self._filled.discard(chat_id)
+            return await super().history(chat_id, limit, before, topic_id)
         td = await self._td()
         raw = await self._history(td, int(chat_id), limit)
         rows = [self._public(await self._row(m)) for m in raw]
         return sorted(rows, key=lambda r: r["date"])
 
+    async def _fill_topic(self, chat_id: str, topic_id: int, limit: int, before: str | None) -> None:
+        """Mavzuda bazada xabar kam bo'lsa — serverdan (getForumTopicHistory) to'ldiradi."""
+        if self._auth != "authorizationStateReady" or self.td is None or self.td.closed:
+            return
+        have = self.messages(chat_id, limit, before, topic_id)
+        if len(have) >= limit:
+            return
+        from_id = int(have[0]["tg_id"]) if before and have and have[0].get("tg_id") else 0
+        out: list[dict[str, Any]] = []
+        while len(out) < limit:
+            try:
+                res = await self.td.call({"@type": "getForumTopicHistory", "chat_id": int(chat_id),
+                                          "forum_topic_id": topic_id, "from_message_id": from_id, "offset": 0,
+                                          "limit": min(100, limit - len(out))})
+            except TdError as exc:
+                log.warning("getForumTopicHistory %s/%s: %s", chat_id, topic_id, exc.message)
+                break
+            batch = res.get("messages") or []
+            if not batch:
+                break
+            out += batch
+            from_id = batch[-1]["id"]
+        for m in out:
+            await self._store(m, live=False)
+
     # ==================================================================== fayllar
+    async def media_file(self, message_id: str, preview: bool = False) -> Path:
+        """Rasm/video/stiker faylini TDLib keshiga yuklab, yo'lini qaytaradi (workspace'ga qo'shilmaydi)."""
+        row = self.db.get("messages", message_id)
+        media = (row or {}).get("media") or {}
+        if not media and ":" in message_id:  # maxfiy chat: bazada yo'q, TDLib'dan o'qiladi
+            cid, mid = message_id.rsplit(":", 1)
+            try:
+                msg = await (await self._td()).call({"@type": "getMessage", "chat_id": int(cid), "message_id": int(mid)})
+            except (TdError, ValueError):
+                raise LoginError("Xabar topilmadi") from None
+            media = self._content(msg.get("content") or {}, msg["id"])[1] or {}
+        fid = media.get("td_preview_id") if preview else media.get("td_file_id")
+        if not fid and preview and media.get("kind") == "photo":
+            fid = media.get("td_file_id")
+        if not fid:
+            if row and row.get("file_id") and not preview:
+                return await super().media_file(message_id, preview)
+            raise LoginError("Xabarda ko'rsatiladigan media yo'q")
+        td = await self._td()
+        try:
+            f = await td.call({"@type": "downloadFile", "file_id": fid, "priority": 24 if preview else 16,
+                               "offset": 0, "limit": 0, "synchronous": True}, timeout=600)
+        except TdError as exc:
+            raise LoginError(f"Yuklab bo'lmadi: {exc.message}") from None
+        path = Path((f.get("local") or {}).get("path") or "")
+        if not path.is_file():
+            raise LoginError("Yuklab bo'lmadi")
+        return path
+
+    async def avatar(self, key: str) -> Path:
+        """Chat ("c<id>") yoki foydalanuvchi ("u<id>") avatarining kichik rasmi — faqat interfeys so'raganda yuklanadi."""
+        td = self._need_ready()
+        fid = self._photos.get(key)
+        if not fid:
+            try:
+                if key.startswith("u"):
+                    obj = await td.call({"@type": "getUser", "user_id": int(key[1:])})
+                    fid = ((obj.get("profile_photo") or {}).get("small") or {}).get("id")
+                else:
+                    obj = await td.call({"@type": "getChat", "chat_id": int(key[1:])})
+                    fid = ((obj.get("photo") or {}).get("small") or {}).get("id")
+            except (TdError, ValueError):
+                fid = None
+            if not fid:
+                raise LoginError("Avatar yo'q")
+            self._photos[key] = fid
+        try:
+            f = await td.call({"@type": "downloadFile", "file_id": fid, "priority": 8,
+                               "offset": 0, "limit": 0, "synchronous": True}, timeout=60)
+        except TdError as exc:
+            raise LoginError(f"Avatar yuklanmadi: {exc.message}") from None
+        path = Path((f.get("local") or {}).get("path") or "")
+        if not path.is_file():
+            raise LoginError("Avatar yuklanmadi")
+        return path
+
     async def _maybe_download(self, stored: dict[str, Any]) -> None:
         media = stored.get("media") or {}
         if not (self.on_media and media.get("kind") == "document" and self.auto_download_bytes):
@@ -686,10 +1173,14 @@ class TDLibTelegram(TelegramGateway):
             raise res
         return res
 
-    async def _send(self, chat_id: str, content: dict[str, Any]) -> dict[str, Any]:
+    async def _send(self, chat_id: str, content: dict[str, Any], topic_id: int | None = None) -> dict[str, Any]:
         td = self._need_ready()
+        req: dict[str, Any] = {"@type": "sendMessage", "chat_id": int(chat_id), "input_message_content": content}
+        # "General" mavzusiga oddiy xabar kabi yuboriladi; boshqa mavzularga — messageTopicForum bilan.
+        if topic_id is not None and not self._general_topic(chat_id, topic_id):
+            req["topic_id"] = {"@type": "messageTopicForum", "forum_topic_id": topic_id}
         try:
-            temp = await td.call({"@type": "sendMessage", "chat_id": int(chat_id), "input_message_content": content})
+            temp = await td.call(req)
         except TdError as exc:
             raise LoginError(f"Yuborilmadi: {exc.message}") from None
         final = await self._await_sent(temp)
@@ -700,26 +1191,53 @@ class TDLibTelegram(TelegramGateway):
             await self._store(final, live=True)
         return self.message(mid) or {}
 
-    async def send_message(self, chat_id: str, text: str) -> dict[str, Any]:
+    async def send_message(self, chat_id: str, text: str, topic_id: int | None = None) -> dict[str, Any]:
         return await self._send(chat_id, {"@type": "inputMessageText",
-                                          "text": {"@type": "formattedText", "text": text}})
+                                          "text": {"@type": "formattedText", "text": text}}, topic_id)
 
-    async def send_file(self, chat_id: str, path: Path, caption: str | None = None) -> dict[str, Any]:
+    def _nested_document(self) -> bool:
+        """Yangi TDLib (1.8.7x): inputMessageDocument.document = inputDocument{document: InputFile}.
+
+        Eski versiyalarda u to'g'ridan-to'g'ri InputFile edi. Sxemani TDLib'ning o'zidan so'raymiz: hech narsa
+        yuborilmaydi — td_execute faqat so'rovni tahlil qiladi (sinxron bajarilmaydigan metod).
+        """
+        if self._doc_nested is None:
+            probe = {"@type": "sendMessage", "chat_id": 0,
+                     "input_message_content": {"@type": "inputMessageDocument", "document": {"document": 0}}}
+            try:
+                raw = self._lib.td_execute(json.dumps(probe).encode()) if self._lib else None
+                msg = json.loads(raw or b"{}").get("message", "")
+            except Exception:  # noqa: BLE001
+                msg = ""
+            self._doc_nested = "Expected Object" in msg
+        return self._doc_nested
+
+    async def send_file(self, chat_id: str, path: Path, caption: str | None = None,
+                        topic_id: int | None = None) -> dict[str, Any]:
+        if not path.is_file():
+            raise LoginError(f"Fayl diskda yo'q: {path.name}")
+        local = {"@type": "inputFileLocal", "path": str(path)}
         content: dict[str, Any] = {"@type": "inputMessageDocument",
-                                   "document": {"@type": "inputFileLocal", "path": str(path)}}
+                                   "document": {"@type": "inputDocument", "document": local}
+                                   if self._nested_document() else local}
         if caption:
             content["caption"] = {"@type": "formattedText", "text": caption}
-        msg = await self._send(chat_id, content)
+        msg = await self._send(chat_id, content, topic_id)
         file_row = self.db.one("SELECT id FROM files WHERE path = ?", [str(path)])
         if file_row and msg.get("id") and self.db.get("messages", msg["id"]):
             self.db.update("messages", msg["id"], {"file_id": file_row["id"]})
             msg = self.message(msg["id"]) or msg
         return msg
 
-    async def mark_read(self, chat_id: str) -> dict[str, Any] | None:
+    async def mark_read(self, chat_id: str, topic_id: int | None = None) -> dict[str, Any] | None:
+        if topic_id is not None and self.db.get("topics", f"{chat_id}:{topic_id}"):
+            self.db.update("topics", f"{chat_id}:{topic_id}", {"unread": 0})
+            self._emit_topic(chat_id, topic_id)
         if self._auth == "authorizationStateReady" and self.td and not self.td.closed:
-            last = self.db.one("SELECT tg_id FROM messages WHERE chat_id = ? ORDER BY date DESC, rowid DESC LIMIT 1",
-                               [chat_id])
+            where, params = ("chat_id = ? AND topic_id = ?", [chat_id, topic_id]) if topic_id is not None \
+                else ("chat_id = ?", [chat_id])
+            last = self.db.one(f"SELECT tg_id FROM messages WHERE {where} ORDER BY date DESC, rowid DESC LIMIT 1",
+                               params)
             ids = [int(last["tg_id"])] if last and last.get("tg_id") else []
             if chat_id in self._secret_last:
                 ids = [int(self._secret_last[chat_id]["id"].split(":")[1])]
@@ -729,4 +1247,4 @@ class TDLibTelegram(TelegramGateway):
                                         "source": None, "force_read": True})
                 except TdError as exc:
                     log.warning("O'qildi belgisi yuborilmadi: %s", exc)
-        return await super().mark_read(chat_id)
+        return await super().mark_read(chat_id, topic_id)

@@ -63,8 +63,11 @@ class ToolContext:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def add_source(self, **source: Any) -> None:
-        key = (source.get("chat_id"), source.get("message_id"), source.get("file_id"))
-        if not any((s.get("chat_id"), s.get("message_id"), s.get("file_id")) == key for s in self.sources):
+        def k(s: dict[str, Any]) -> tuple[Any, ...]:
+            return (s.get("chat_id"), s.get("message_id"), s.get("file_id"), s.get("folder"), s.get("file_name"))
+
+        key = k(source)
+        if not any(k(s) == key for s in self.sources):
             self.sources.append(source)
 
     def add_artifact(self, **artifact: Any) -> None:
@@ -87,6 +90,9 @@ class ToolSpec:
     tags: list[str] = field(default_factory=list)
     preview: Callable[[ToolContext, dict[str, Any]], dict[str, Any]] | None = None
     source: str = "builtin"   # builtin | mcp:<server> | skill
+    # Tasdiq so'ralishidan OLDIN argumentlarni tekshiradi (ToolError). Noto'g'ri chaqiruv foydalanuvchiga
+    # tasdiq kartasi sifatida chiqmaydi — agent xatoni darhol oladi.
+    check: Callable[[ToolContext, dict[str, Any]], None] | None = None
 
     async def invoke(self, ctx: ToolContext, arguments: dict[str, Any]) -> Any:
         result = self.fn(ctx, **arguments)
@@ -128,6 +134,7 @@ def tool(
     name: str | None = None,
     tags: list[str] | None = None,
     preview: Callable[[ToolContext, dict[str, Any]], dict[str, Any]] | None = None,
+    check: Callable[[ToolContext, dict[str, Any]], None] | None = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Funksiyani tayyor tool sifatida ro'yxatga oladi. Docstring — tavsif."""
 
@@ -140,6 +147,7 @@ def tool(
             params_schema=_schema_from_signature(fn),
             tags=tags or [],
             preview=preview,
+            check=check,
         )
         _BUILTINS.append(spec)
         fn.__tool_spec__ = spec  # type: ignore[attr-defined]

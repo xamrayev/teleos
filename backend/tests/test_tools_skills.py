@@ -103,3 +103,16 @@ def test_skill_library_priority_and_validation(tmp_path):
     assert validate_skill_dir(created).name == "yangi-skill"
     with pytest.raises(SkillError):
         lib.get("hisobot").read_resource("../../etc/passwd")
+
+
+async def test_compact_chat_and_message_tools(make_os):
+    aos = make_os()
+    c = ctx(aos)
+    found = await aos.registry.call("list_chats", c, {"query": "кафедра"})  # kirillda yozilsa ham topadi
+    assert [ch["id"] for ch in found["chats"]] == ["kafedra"] and found["total"] == 1
+    page = await aos.registry.call("list_chats", c, {"limit": 2})
+    assert len(page["chats"]) == 2 and page["total"] > 2 and "query" in page["hint"]
+    res = await aos.registry.call("read_messages", c, {"chat_id": "kafedra", "limit": 5})
+    assert res["chat_id"] == "kafedra" and res["messages"]
+    m = res["messages"][0]
+    assert "chat" not in m and "chat_id" not in m and "outgoing" not in m and len(m["date"]) == 16

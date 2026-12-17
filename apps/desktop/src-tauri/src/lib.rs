@@ -11,7 +11,7 @@
 //! - ilova yonidagi `agentos` (o'rnatma paketda sidecar sifatida);
 //! - `PATH` dagi `agentos`.
 //!
-//! `AGENTOS_TELEGRAM_ADAPTER=mock` bilan demo ma'lumotlarda ishlaydi; standart — `tdlib` (haqiqiy akkaunt, Telegram’ning rasmiy TDLib kutubxonasi).
+//! Standart adapter — `tdlib` (haqiqiy akkaunt, Telegram’ning rasmiy TDLib kutubxonasi).
 
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -98,6 +98,7 @@ fn init_script(url: &str, token: &str, error: Option<&str>) -> String {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Backend(Mutex::new(None)))
         .setup(|app| {
             let (url, token, error) = match (std::env::var("AGENTOS_URL"), std::env::var("AGENTOS_TOKEN")) {

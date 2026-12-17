@@ -8,19 +8,38 @@ from typing import Any
 from ..registry import Permission, ToolContext, ToolError, tool
 
 
-def _msg_out(ctx: ToolContext, m: dict[str, Any], chat_title: str | None = None) -> dict[str, Any]:
+MSG_TEXT_MAX = 1200  # bitta xabar matni (uzun e'lonlar kontekstni to'ldirib yubormasin)
+
+
+def _short_date(iso: str | None) -> str | None:
+    return iso[:16].replace("T", " ") if iso else None  # "2026-12-17 09:43" — soniya va zona kerak emas
+
+
+def _msg_out(ctx: ToolContext, m: dict[str, Any], chat_title: str | None = None, *, with_chat: bool = True) -> dict[str, Any]:
+    """Modelga boradigan ixcham xabar. with_chat=False — bitta chat o'qilganda chat maydonlari takrorlanmaydi."""
     title = chat_title or m.get("chat_title") or (ctx.db.get("chats", m["chat_id"]) or {}).get("title")
     ctx.add_source(chat_id=m["chat_id"], chat_title=title, message_id=m["id"], author=m.get("author"),
                    date=m.get("date"), snippet=(m.get("text") or "")[:160])
-    out = {"message_id": m["id"], "chat_id": m["chat_id"], "chat": title, "author": m.get("author"),
-           "outgoing": bool(m.get("out")), "date": m.get("date"), "text": m.get("text")}
+    out: dict[str, Any] = {"message_id": m["id"]}
+    if with_chat:
+        out["chat"] = title
+        if not str(m["id"]).startswith(f"{m['chat_id']}:"):
+            out["chat_id"] = m["chat_id"]
+    out["author"] = "Siz" if m.get("out") else m.get("author")
+    out["date"] = _short_date(m.get("date"))
+    text = m.get("text") or ""
+    if text:
+        out["text"] = text if len(text) <= MSG_TEXT_MAX else text[:MSG_TEXT_MAX] + "…[qisqartirildi]"
+    if m.get("topic_id") is not None and with_chat:
+        out["topic_id"] = m["topic_id"]
     if m.get("file_id"):
         out["file_id"] = m["file_id"]
     if m.get("media"):
         media = m["media"]
-        out["attachment"] = {k: media.get(k) for k in ("kind", "name", "size") if media.get(k) is not None}
-        if not m.get("file_id"):
-            out["attachment"]["hint"] = "download_attachment bilan workspace'ga oling"
+        att = {k: media.get(k) for k in ("kind", "name") if media.get(k)}
+        if media.get("size"):
+            att["kb"] = round(media["size"] / 1024)
+        out["attachment"] = att
     return out
 
 
@@ -36,20 +55,57 @@ def _check_chat(ctx: ToolContext, chat_id: str) -> dict[str, Any]:
 
 
 @tool(Permission.READ, tags=["telegram"])
-def list_chats(ctx: ToolContext) -> list[dict[str, Any]]:
-    """Foydalanuvchining chatlari ro'yxati (id, nomi, turi). Kontekst berilgan bo'lsa — faqat o'shalar."""
+def list_chats(ctx: ToolContext, query: str | None = None, type: str | None = None, unread_only: bool = False,
+               limit: int = 30) -> dict[str, Any]:
+    """Chatlarni topadi. query — nomi bo'yicha (lotin/kirill farqsiz, masalan "UMS", "kafedra"); type — personal |
+    group | channel | bot; unread_only — faqat o'qilmaganlar. Faol chatlar birinchi. Kontekst berilgan bo'lsa — faqat
+    o'shalar. Kerakli chatni bilsangiz, butun ro'yxatni emas, query bilan qidiring."""
+    from ...workspace.linked import search_key, to_latin
+
     chats = ctx.telegram.list_chats()
     if ctx.context_chats:
         chats = [c for c in chats if c["id"] in ctx.context_chats]
-    return [{"id": c["id"], "title": c["title"], "type": c["type"], "unread": c["unread"]} for c in chats]
+    if type == "bot":
+        chats = [c for c in chats if c.get("bot")]
+    elif type:
+        chats = [c for c in chats if c["type"] == type and not (type == "personal" and c.get("bot"))]
+    if unread_only:
+        chats = [c for c in chats if c["unread"]]
+    if query and query.strip():
+        words = to_latin(query.strip()).split()
+        chats = [c for c in chats if all(w in search_key(c["title"]) for w in words)]
+    total = len(chats)
+    limit = max(1, min(limit, 200))
+    out = [{"id": c["id"], "title": c["title"], "type": "bot" if c.get("bot") else c["type"],
+            **({"unread": c["unread"]} if c["unread"] else {}), **({"forum": True} if c.get("forum") else {})}
+           for c in chats[:limit]]
+    res: dict[str, Any] = {"total": total, "chats": out}
+    if total > limit:
+        res["hint"] = f"Yana {total - limit} ta chat bor — query bilan aniqroq qidiring."
+    return res
 
 
 @tool(Permission.READ, tags=["telegram"])
-def read_messages(ctx: ToolContext, chat_id: str, limit: int = 30) -> list[dict[str, Any]]:
-    """Chatdagi oxirgi xabarlarni o'qiydi (eskidan yangiga). Har bir xabar manba sifatida belgilanadi."""
+def list_topics(ctx: ToolContext, chat_id: str) -> list[dict[str, Any]]:
+    """Forum (mavzuli) guruhning mavzulari: topic_id, nomi, o'qilmaganlar. read_messages'ga topic_id bering."""
+    _check_chat(ctx, chat_id)
+    return [{"topic_id": t["topic_id"], "name": t["name"], "unread": t["unread"],
+             **({"general": True} if t["is_general"] else {}), **({"closed": True} if t["is_closed"] else {}),
+             "last_date": (t.get("last") or {}).get("date")} for t in ctx.telegram.list_topics(chat_id)]
+
+
+@tool(Permission.READ, tags=["telegram"])
+async def read_messages(ctx: ToolContext, chat_id: str, limit: int = 20, topic_id: int | None = None) -> dict[str, Any]:
+    """Chatdagi oxirgi xabarlarni o'qiydi (eskidan yangiga). Forum guruhda topic_id bilan — faqat shu mavzu.
+    attachment bor xabarning faylini download_attachment(message_id) bilan oling. Kamroq limit — tezroq javob."""
     chat = _check_chat(ctx, chat_id)
-    msgs = ctx.telegram.messages(chat_id, limit=min(max(limit, 1), 200))
-    return [_msg_out(ctx, m, chat["title"]) for m in msgs]
+    # history(): oldindan sinxronlanmagan chat bo'lsa, xabarlar TDLib'dan olinadi.
+    msgs = await ctx.telegram.history(chat_id, min(max(limit, 1), 200), None, topic_id)
+    res: dict[str, Any] = {"chat": chat["title"], "chat_id": chat_id}
+    if topic_id is not None:
+        res["topic_id"] = topic_id
+    res["messages"] = [_msg_out(ctx, m, chat["title"], with_chat=False) for m in msgs]
+    return res
 
 
 @tool(Permission.READ, tags=["telegram"])
@@ -73,10 +129,13 @@ def list_chat_files(ctx: ToolContext, chat_id: str) -> list[dict[str, Any]]:
 
 @tool(Permission.PREPARE, tags=["telegram", "files"])
 async def download_attachment(ctx: ToolContext, message_id: str) -> dict[str, Any]:
-    """Xabardagi ilovani (hujjat, rasm) workspace'ning Inbox/ papkasiga yuklab oladi va file_id qaytaradi."""
+    """Xabardagi ilovani (hujjat, rasm) workspace'ning Inbox/ papkasiga yuklab oladi va file_id qaytaradi.
+    Faqat natijada attachment bo'lgan xabarlar uchun."""
     msg = ctx.db.get("messages", message_id)
     if msg is None:
         raise ToolError(f"Xabar topilmadi: {message_id}")
+    if not msg.get("media") and not msg.get("file_id"):
+        raise ToolError("Bu xabarda fayl yo'q. attachment maydoni bor xabarni tanlang.")
     _check_chat(ctx, msg["chat_id"])
     try:
         row = await ctx.telegram.fetch_to_workspace(ctx.workspace, message_id)
@@ -98,31 +157,59 @@ def draft_message(ctx: ToolContext, chat_id: str, text: str) -> dict[str, Any]:
 def _send_preview(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     chat = ctx.db.get("chats", args.get("chat_id", "")) or {}
     prev: dict[str, Any] = {"to": chat.get("title", args.get("chat_id")), "chat_id": args.get("chat_id")}
+    if args.get("topic_id") is not None:
+        topic = ctx.db.get("topics", f"{args.get('chat_id')}:{args['topic_id']}") or {}
+        prev["topic"] = topic.get("name", args["topic_id"])
     if "text" in args:
         prev["text"] = args["text"]
     if "file_id" in args:
-        f = ctx.db.get("files", args["file_id"]) or {}
+        try:
+            f = ctx.workspace.find(str(args["file_id"]))
+        except KeyError:
+            f = {}
         prev["file"] = f.get("name", args["file_id"])
         prev["caption"] = args.get("caption")
     return prev
 
 
-@tool(Permission.EXTERNAL, tags=["telegram"], preview=_send_preview)
-async def send_message(ctx: ToolContext, chat_id: str, text: str) -> dict[str, Any]:
-    """Telegram chatiga xabar yuboradi. Faqat foydalanuvchi tasdig'idan keyin bajariladi."""
+def _file_for_send(ctx: ToolContext, ref: str) -> dict[str, Any]:
+    try:
+        f = ctx.workspace.find(ref)
+    except KeyError:
+        raise ToolError(f"Fayl topilmadi: {ref}. Workspace'dagi file_id (f_...) ni bering — list_files yoki "
+                        "import_workspace_file natijasidan.") from None
+    if not Path(f["path"]).is_file():
+        raise ToolError(f"«{f['name']}» diskda yo'q (o'chirilgan yoki ko'chirilgan).")
+    return f
+
+
+def _check_send(ctx: ToolContext, args: dict[str, Any]) -> None:
+    chat = _check_chat(ctx, str(args.get("chat_id", "")))
+    if chat["type"] == "channel":
+        raise ToolError("Kanalga yozib bo'lmaydi")
+    if "file_id" in args:
+        _file_for_send(ctx, str(args["file_id"]))
+    elif not str(args.get("text") or "").strip():
+        raise ToolError("Bo'sh xabar yuborilmaydi")
+
+
+@tool(Permission.EXTERNAL, tags=["telegram"], preview=_send_preview, check=_check_send)
+async def send_message(ctx: ToolContext, chat_id: str, text: str, topic_id: int | None = None) -> dict[str, Any]:
+    """Telegram chatiga xabar yuboradi (forum guruhda — topic_id mavzusiga). Faqat tasdiqdan keyin bajariladi."""
     chat = _check_chat(ctx, chat_id)
     if chat["type"] == "channel":
         raise ToolError("Kanalga yozib bo'lmaydi")
-    msg = await ctx.telegram.send_message(chat_id, text)
+    msg = await ctx.telegram.send_message(chat_id, text, topic_id)
     ctx.db.audit(ctx.actor, "send_message", chat_id, {"run_id": ctx.run_id, "text": text[:200]})
     return {"status": "yuborildi", "message_id": msg.get("id"), "chat": chat["title"]}
 
 
-@tool(Permission.EXTERNAL, tags=["telegram", "files"], preview=_send_preview)
+@tool(Permission.EXTERNAL, tags=["telegram", "files"], preview=_send_preview, check=_check_send)
 async def send_file(ctx: ToolContext, chat_id: str, file_id: str, caption: str | None = None) -> dict[str, Any]:
-    """Workspace'dagi faylni Telegram chatiga yuboradi. Faqat tasdiqdan keyin."""
+    """Workspace'dagi faylni Telegram chatiga yuboradi (file_id: f_... yoki «Papka/nom»). Faqat tasdiqdan keyin."""
+    _check_send(ctx, {"chat_id": chat_id, "file_id": file_id})
     chat = _check_chat(ctx, chat_id)
-    f = ctx.workspace.get(file_id)
+    f = _file_for_send(ctx, file_id)
     msg = await ctx.telegram.send_file(chat_id, Path(f["path"]), caption)
     ctx.db.audit(ctx.actor, "send_file", chat_id, {"run_id": ctx.run_id, "file": f["name"]})
     return {"status": "yuborildi", "message_id": msg.get("id"), "chat": chat["title"], "file": f["name"]}

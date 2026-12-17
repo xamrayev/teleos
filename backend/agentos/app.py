@@ -15,7 +15,7 @@ from .llm import ModelFactory
 from .mcp import MCPHost
 from .skills import SkillLibrary
 from .storage import Database, new_id, now
-from .telegram import MockTelegram, TelegramGateway
+from .telegram import TelegramGateway
 from .tools import ToolRegistry, ToolSpec
 from .workspace import Workspace
 
@@ -26,11 +26,12 @@ BUILTIN_SKILLS = Path(__file__).resolve().parents[2] / "skills"
 
 class AgentOS:
     def __init__(self, settings: Settings, *, db: Database | None = None, model_provider: ModelProvider | None = None,
-                 telegram: TelegramGateway | None = None, seed_demo: bool | None = None):
+                 telegram: TelegramGateway | None = None):
         self.settings = settings
         settings.home.mkdir(parents=True, exist_ok=True)
+        settings.home.chmod(0o700)  # baza, sessiya va kesh — faqat egasi uchun
         self.db = db or Database(settings.db_path)
-        self.workspace = Workspace(settings.workspace_path, self.db)
+        self.workspace = Workspace(settings.workspace_path, self.db, settings.home)
         self.telegram = telegram or self._make_telegram()
         skill_paths = [settings.home / "skills", settings.workspace_path / "Templates" / "skills",
                        *map(Path, settings.skills.paths), BUILTIN_SKILLS]
@@ -43,8 +44,6 @@ class AgentOS:
         if hasattr(self.telegram, "on_media"):
             self.telegram.on_media = self.fetch_attachment  # type: ignore[attr-defined]
         self._direct_approvals: dict[str, asyncio.Future[bool]] = {}
-        if seed_demo if seed_demo is not None else isinstance(self.telegram, MockTelegram):
-            self.seed_demo()
         self.runtime.recover()
 
     @classmethod
@@ -52,48 +51,49 @@ class AgentOS:
         return cls(load_settings(path, home), **kw)
 
     def _make_telegram(self) -> TelegramGateway:
-        tg = self.settings.telegram
-        if tg.adapter == "tdlib":
-            from .telegram.tdlib_adapter import TDLibTelegram
+        """Faqat haqiqiy Telegram: TDLib (asosiy) yoki Telethon (zaxira). Demo rejim yo'q.
 
-            return TDLibTelegram(self.db, tg.api_id, tg.api_hash, self.settings.home / "telegram",
-                                 sync_dialogs=tg.sync_dialogs, sync_messages=tg.sync_messages,
-                                 auto_download_mb=tg.auto_download_mb)
+        api_id/api_hash bo'lmasa ham ishga tushadi: ilovadagi kirish oynasi ularni so'raydi.
+        """
+        tg = self.settings.telegram
         if tg.adapter == "telethon":
             from .telegram.telethon_adapter import TelethonTelegram
 
-            # api_id/api_hash bo'lmasa ham ishga tushadi: ilovadagi kirish oynasi ularni so'raydi.
             return TelethonTelegram(self.db, tg.api_id, tg.api_hash, self.settings.home / "telegram",
                                     sync_dialogs=tg.sync_dialogs, sync_messages=tg.sync_messages,
                                     auto_download_mb=tg.auto_download_mb)
-        return MockTelegram(self.db)
+        from .telegram.tdlib_adapter import TDLibTelegram
+
+        return TDLibTelegram(self.db, tg.api_id, tg.api_hash, self.settings.home / "telegram",
+                             sync_dialogs=tg.sync_dialogs, sync_messages=tg.sync_messages,
+                             sync_history_chats=tg.sync_history_chats,
+                             auto_download_mb=tg.auto_download_mb)
 
     async def fetch_attachment(self, message_id: str) -> dict[str, Any]:
         """Xabar ilovasini workspace'ning Inbox/ papkasiga yuklab oladi (bir marta)."""
         return await self.telegram.fetch_to_workspace(self.workspace, message_id)
 
-    def seed_demo(self) -> None:
-        from .telegram.mock import seed
-        from .workspace.seed import seed_files
-
-        ids = seed_files(self.workspace)
-        seed(self.db, ids)
-        if not self.db.one("SELECT 1 AS x FROM tasks LIMIT 1"):
-            for t in [
-                ("Yuklama hujjatini Rahimova D. ga yuborish", "Siz bergan va'da", "Juma", 1, "kafedra"),
-                ("Sprint hisobotini tayyorlash", "Javobsiz savol", "2 kundan beri", 2, "lms"),
-                ("Dekabr majlisiga ma'ruza tayyorlash", "Topshiriq", "20-dekabr", 1, "rektorat"),
-                ("Sobirova M. qo'llanmasiga taqriz yozish", "Siz bergan va'da", "23-dekabr", 0, "sobirova"),
-            ]:
-                self.db.insert("tasks", {"id": new_id("t"), "title": t[0], "kind": t[1], "due": t[2], "urgency": t[3],
-                                         "status": "open", "source_chat": t[4], "created_at": now()})
-
     # ------------------------------------------------------------ hayot tsikli
     async def start(self) -> None:
         await self.telegram.start()
         await self.mcp.start()
+        resumed = self.runtime.resume_orphans()
+        if resumed:
+            log.info("Davom ettirilgan run'lar: %s", resumed)
+        # Bog'langan papkalarni fonda qayta skanerlash (ishga tushganda va har 10 daqiqada).
+        self._rescan_task = asyncio.create_task(self._rescan_loop())
+
+    async def _rescan_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(self.workspace.linked.scan_all)
+            except Exception:  # noqa: BLE001
+                log.warning("Workspace papkalarini skanerlab bo'lmadi", exc_info=True)
+            await asyncio.sleep(600)
 
     async def stop(self) -> None:
+        if getattr(self, "_rescan_task", None):
+            self._rescan_task.cancel()
         await self.runtime.shutdown()
         await self.mcp.stop()
         await self.telegram.stop()

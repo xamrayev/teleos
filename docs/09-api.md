@@ -1,7 +1,10 @@
 # 09. API
 
 Standart manzil: `http://127.0.0.1:8710`.
-- Barcha so'rovlarda `Authorization: Bearer <token>` sarlavhasi bo'ladi (brauzerda fayl havolasi uchun `?token=` ham qabul qilinadi). Token birinchi ishga tushishda `~/.agentos/token` ga yoziladi.
+- Barcha so'rovlarda `Authorization: Bearer <token>` sarlavhasi bo'ladi. Token URL'da qabul qilinmaydi.
+- Sarlavha berib bo'lmaydigan joylar (faylni tizim ilovasida ochish) uchun `POST /v1/sign {path, ttl}` qisqa muddatli
+  (standart 10 daqiqa) imzolangan havola qaytaradi. U faqat bitta fayl/media yo'liga va faqat GET uchun amal qiladi,
+  server qayta ishga tushganda bekor bo'ladi. Token birinchi ishga tushishda `~/.agentos/token` ga yoziladi.
 - Format: JSON.
 - Interaktiv hujjat: `/docs` (OpenAPI).
 
@@ -23,7 +26,7 @@ Standart manzil: `http://127.0.0.1:8710`.
 | POST | `/v1/approvals/{id}/approve` · `/reject` — ixtiyoriy `{note}` |
 
 ### Telegram: kirish
-Ilova o'zidan kiradi (TDLib yoki Telethon adapteri). Mock adapterda holat doim `ready`.
+Ilova o'zidan kiradi (TDLib yoki Telethon adapteri).
 `state`: `starting`, `need_credentials`, `logged_out`, `code_sent`, `need_password` (`password_hint` bilan),
 `need_email`, `email_code_sent` (`email_pattern`, `code_length`, `email_reset`), `need_registration` (`terms`),
 `offline`, `ready`. Email va ro'yxatdan o'tish faqat TDLib adapterida; boshqalari 400 qaytaradi.
@@ -114,7 +117,7 @@ data: {"run_id":"r_1","step":{"id":"s_3","kind":"tool","tool":"read_document","t
 | `file.added` | `{file}` — workspace'ga yangi fayl |
 | `telegram.status` | `{adapter, state, user}` — kirish/chiqish |
 
-Maxfiy chatlar: mock va Telethon'da faqat `chat.updated` chiqadi. TDLib adapterida `message.new` foydalanuvchi
+Maxfiy chatlar: Telethon'da faqat `chat.updated` chiqadi. TDLib adapterida `message.new` foydalanuvchi
 interfeysi uchun chiqadi, lekin xabar bazaga yozilmaydi, indekslanmaydi va agent tool'lariga ko'rinmaydi
 (`GET /v1/chats/{id}/messages` uni TDLib'dan to'g'ridan-to'g'ri o'qiydi).
 

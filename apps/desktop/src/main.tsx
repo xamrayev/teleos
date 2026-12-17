@@ -1,16 +1,27 @@
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource/roboto/400.css';
-import '@fontsource/roboto/500.css';
+import '@fontsource/dm-sans/400.css';
+import '@fontsource/dm-sans/500.css';
+import '@fontsource/dm-sans/600.css';
+import '@fontsource/dm-sans/700.css';
+import '@fontsource/plus-jakarta-sans/600.css';
+import '@fontsource/plus-jakarta-sans/700.css';
+import '@fontsource/jetbrains-mono/400.css';
+import '@fontsource/jetbrains-mono/500.css';
 import './styles.css';
+import { Bot } from 'lucide-react';
 import { StoreProvider, initialConn, useStore } from './state/store';
 import { ConnectScreen, OfflineScreen, TelegramLogin } from './components/Login';
-import { ChatList, ChatView, FolderRail } from './components/Telegram';
+import { ChatList, ChatView } from './components/Telegram';
 import { AgentPanel } from './components/AgentPanel';
+import { Rail, useTheme } from './components/Rail';
+import { DiskView } from './components/DiskView';
+import { AutoPage, DashPage, FilesPage, TasksPage } from './components/Pages';
 
 const WIDTH_KEY = 'tgos-agent-width';
-const DEFAULT_W = 400;
-const MIN_W = 320;
+export const DEFAULT_W = 420;
+export const WIDE_W = 560;
+const MIN_W = 340;
 const maxW = () => Math.max(MIN_W, Math.min(760, window.innerWidth - 640));
 const clamp = (w: number) => Math.round(Math.min(maxW(), Math.max(MIN_W, w)));
 
@@ -55,11 +66,12 @@ function useAgentWidth() {
     if (e.key === 'Home') { e.preventDefault(); setWidth(DEFAULT_W); }
   }, []);
 
-  return { width, dragging, startDrag, onKey, reset: () => setWidth(DEFAULT_W) };
+  return { width, dragging, startDrag, onKey, reset: () => setWidth(DEFAULT_W), set: (w: number) => setWidth(clamp(w)) };
 }
 
 function App() {
   const { s, act } = useStore();
+  useTheme();
   if (s.conn === 'auth') return <ConnectScreen initial={initialConn()} error={s.connError} onConnect={act.connect} />;
   if (s.conn === 'offline') return <OfflineScreen error={s.connError} />;
   if (s.conn === 'connecting' && !s.tg) return <div className="boot" aria-busy="true">Agent OS yuklanmoqda…</div>;
@@ -69,7 +81,8 @@ function App() {
 
 function Workspace() {
   const { s, d } = useStore();
-  const { width, dragging, startDrag, onKey, reset } = useAgentWidth();
+  const { width, dragging, startDrag, onKey, reset, set } = useAgentWidth();
+  const wide = width >= WIDE_W - 8;
 
   // Ctrl+Alt+B (macOS: ⌘+⌥+B) — agent panelini yopish/ochish, VS Code'dagi kabi.
   useEffect(() => {
@@ -88,10 +101,16 @@ function Workspace() {
       className={'app' + (s.ui.panelOpen ? ' with-agent' : '') + (dragging ? ' resizing' : '')}
       style={{ '--agent-w': `${width}px` } as React.CSSProperties}
     >
-      <FolderRail />
-      <ChatList />
-      <ChatView />
-      {s.ui.panelOpen && (
+      <Rail />
+      <div className="main">
+        {s.ui.nav === 'chats' && <><ChatList /><ChatView /></>}
+        {s.ui.nav === 'disk' && <DiskView />}
+        {s.ui.nav === 'files' && <FilesPage />}
+        {s.ui.nav === 'tasks' && <TasksPage />}
+        {s.ui.nav === 'auto' && <AutoPage />}
+        {s.ui.nav === 'dash' && <DashPage />}
+      </div>
+      {s.ui.panelOpen ? (
         <div className="agent-wrap">
           <div
             className="agent-resizer"
@@ -107,8 +126,12 @@ function Workspace() {
             onDoubleClick={reset}
             onKeyDown={onKey}
           />
-          <AgentPanel />
+          <AgentPanel wide={wide} onToggleWide={() => set(wide ? DEFAULT_W : WIDE_W)} />
         </div>
+      ) : (
+        <button className="agent-tab" title="Agent panelini ochish (Ctrl+Alt+B)" onClick={() => d({ type: 'ui', patch: { panelOpen: true } })}>
+          <Bot size={16} /><span>Agent paneli</span>
+        </button>
       )}
     </div>
   );

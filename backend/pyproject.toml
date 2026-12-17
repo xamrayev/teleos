@@ -22,6 +22,7 @@ dependencies = [
   "docxtpl>=0.20",
   "apscheduler>=3.11",
   "tdjson>=1.8.72",
+  "keyring>=25",
 ]
 
 [project.optional-dependencies]

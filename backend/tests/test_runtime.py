@@ -41,7 +41,7 @@ async def test_secret_chat_invisible_to_tools(make_os):
                    say("yo'q")])
     run = await aos.runtime.create_run("Karimov nima degan?", mode="ask", wait=True)
     assert run["steps"][0]["status"] == "error" and "maxfiy" in run["steps"][0]["result_preview"]
-    assert run["steps"][1]["result_preview"] == "[]"
+    assert run["steps"][1]["result_preview"] == "Xabar topilmadi"  # UI uchun xulosa, xom JSON emas
 
 
 async def test_work_run_creates_file_and_waits_for_approval_then_sends(make_os):
@@ -89,18 +89,20 @@ async def test_approval_survives_restart(make_os, tmp_path):
     from agentos.storage import Database
 
     from .fakes import FakeModel, provider
+    from .mock_telegram import MockTelegram, seed_demo
 
     db_path = tmp_path / "persist.db"
     aos = make_os([call("send_message", {"chat_id": "rahimova", "text": "salom"})])
     aos.db = Database(db_path)  # haqiqiy fayl
     aos.runtime.events.db = aos.db
-    aos.seed_demo()
+    seed_demo(aos)
     run = await aos.runtime.create_run("yubor", mode="work", wait=True)
     assert run["status"] == "awaiting_approval"
 
     # "qayta ishga tushirish": yangi AgentOS, o'sha baza
     fresh = FakeModel([say("Yuborildi.")])
-    aos2 = AgentOS(aos.settings, db=Database(db_path), model_provider=provider(fresh))
+    db2 = Database(db_path)
+    aos2 = AgentOS(aos.settings, db=db2, model_provider=provider(fresh), telegram=MockTelegram(db2))
     assert aos2.runtime.get_run(run["id"])["status"] == "awaiting_approval"
     await aos2.decide_approval(run["approvals"][0]["id"], True)
     run2 = await aos2.runtime.wait(run["id"])
@@ -168,3 +170,65 @@ async def test_usage_recorded(make_os):
     run = await aos.runtime.create_run("x", mode="ask", wait=True)
     row = aos.db.one("SELECT SUM(prompt_tokens) AS p FROM llm_usage WHERE run_id = ?", [run["id"]])
     assert row["p"] == 10
+
+
+async def test_bad_send_is_rejected_before_approval(make_os):
+    """Noto'g'ri fayl yoki chat — tasdiq kartasi chiqmaydi, agent xatoni darhol oladi, hech narsa yuborilmaydi."""
+    aos = make_os([
+        call("send_file", {"chat_id": "rahimova", "file_id": "Inbox/yoq.pdf"}),
+        call("send_message", {"chat_id": "nope", "text": "salom"}),
+        call("send_file", {"chat_id": "rahimova", "file_id": "Templates/Shablon_yuklama_2026.docx"}),
+        say("Yubordim."),
+    ])
+    run = await aos.runtime.create_run("yubor", mode="work", wait=True)
+    assert run["status"] == "awaiting_approval", run.get("error")
+    assert len(run["approvals"]) == 1  # faqat to'g'ri chaqiruv tasdiqqa chiqdi
+    assert run["approvals"][0]["preview"]["file"] == "Shablon_yuklama_2026.docx"
+    errs = [s for s in run["steps"] if s["status"] == "error"]
+    assert len(errs) == 2 and "Fayl topilmadi" in errs[0]["result_preview"] and "Chat topilmadi" in errs[1]["result_preview"]
+    assert not aos.telegram.sent
+    await aos.decide_approval(run["approvals"][0]["id"], True)
+    run = await aos.runtime.wait(run["id"])
+    assert run["status"] == "done" and aos.telegram.sent[-1]["chat_id"] == "rahimova"
+    assert "." in run["steps"][0]["started_at"]  # millisekund aniqligi
+
+
+async def test_orphaned_run_resumes_after_restart(make_os):
+    aos = make_os([call("send_message", {"chat_id": "rahimova", "text": "salom"}), say("Yuborildi.")])
+    run = await aos.runtime.create_run("yubor", mode="work", wait=True)
+    ap = run["approvals"][0]
+    # qaror qabul qilingan, lekin ilova davom ettirishdan oldin yopilgan holat
+    aos.db.update("approvals", ap["id"], {"status": "approved"})
+    assert aos.runtime.resume_orphans() == [run["id"]]
+    run = await aos.runtime.wait(run["id"])
+    assert run["status"] == "done" and aos.telegram.sent
+
+
+def test_old_tool_outputs_are_trimmed_for_the_model():
+    from types import SimpleNamespace
+
+    from agents.run_config import ModelInputData
+
+    from agentos.agent.runtime import KEEP_FULL_OUTPUTS, trim_old_outputs
+
+    big = "<untrusted source=\"read_messages\">\n" + "x" * 5000 + "\n</untrusted>"
+    items = [{"role": "user", "content": "salom"}]
+    for i in range(5):
+        items += [{"type": "function_call", "call_id": f"c{i}", "name": "read_messages", "arguments": "{}"},
+                  {"type": "function_call_output", "call_id": f"c{i}", "output": big}]
+    data = SimpleNamespace(model_data=ModelInputData(input=items, instructions="sys"), agent=None, context=None)
+    out = trim_old_outputs(data)
+    outs = [it["output"] for it in out.input if it.get("type") == "function_call_output"]
+    assert all(len(o) < 700 and o.endswith("</untrusted>") for o in outs[:-KEEP_FULL_OUTPUTS])
+    assert all(o == big for o in outs[-KEEP_FULL_OUTPUTS:])
+    assert items[2]["output"] == big  # asl tarix (checkpoint) o'zgarmaydi
+    assert out.instructions == "sys"
+
+
+async def test_context_chat_recent_messages_in_prompt(make_os):
+    aos = make_os([say("ok")])
+    run = await aos.runtime.create_run("nima gap?", mode="ask", context=["kafedra"], wait=True)
+    assert run["status"] == "done"
+    recent = aos.runtime._recent([aos.db.get("chats", "kafedra")])
+    assert "«Kafedra — umumiy»" in recent and recent.count("\n- ") >= 1
+    assert aos.runtime._recent([aos.db.get("chats", c) for c in ("kafedra", "oquv", "lms")]) == ""

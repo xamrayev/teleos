@@ -21,6 +21,13 @@ CREATE TABLE IF NOT EXISTS messages (
   date TEXT NOT NULL, text TEXT, reply_to TEXT, file_id TEXT, media TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, date);
+CREATE TABLE IF NOT EXISTS topics (
+  id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, topic_id INTEGER NOT NULL, name TEXT NOT NULL,
+  icon_color INTEGER, icon_emoji TEXT, is_general INTEGER NOT NULL DEFAULT 0, is_closed INTEGER NOT NULL DEFAULT 0,
+  is_hidden INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS topics_chat ON topics(chat_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, author, content='messages', content_rowid='rowid');
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL, folder TEXT NOT NULL, mime TEXT,
@@ -90,13 +97,19 @@ END;
 """
 
 # Eski bazaga yangi ustunlar (oddiy migratsiya).
-MIGRATIONS = [("messages", "media", "TEXT"), ("chats", "pinned", "INTEGER")]
+MIGRATIONS = [("messages", "media", "TEXT"), ("chats", "pinned", "INTEGER"), ("chats", "forum", "INTEGER"),
+              ("messages", "topic_id", "INTEGER"), ("chats", "archived", "INTEGER"), ("chats", "bot", "INTEGER"), ("chats", "photo", "INTEGER"), ("messages", "sender_id", "TEXT")]
 
 JSON_COLUMNS = {"media", "context", "sources", "artifacts", "arguments", "trigger", "actions", "details", "data", "preview"}
 
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def now_ms() -> str:
+    """Qadam davomiyligi uchun millisekund aniqlikdagi vaqt."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def new_id(prefix: str) -> str:
@@ -145,11 +158,27 @@ class Database:
                 if col not in cols:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
             self._conn.executescript(TRIGGERS)
+            self._conn.execute("CREATE INDEX IF NOT EXISTS messages_topic ON messages(chat_id, topic_id, date)")
 
     # --- umumiy ---------------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:
             return self._conn.execute(sql, tuple(params))
+
+    def executescript(self, sql: str) -> None:
+        with self._lock:
+            self._conn.executescript(sql)
+
+    def executemany(self, sql: str, rows: Iterable[Iterable[Any]]) -> None:
+        """Ko'p qatorni bitta tranzaksiyada yozadi (minglab INSERT uchun tez)."""
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                self._conn.executemany(sql, [tuple(r) for r in rows])
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def one(self, sql: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:
         with self._lock:

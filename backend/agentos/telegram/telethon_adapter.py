@@ -37,7 +37,7 @@ class TelethonTelegram(TelegramGateway):
     name = "telethon"
 
     def __init__(self, db: Database, api_id: str | None, api_hash: str | None, session_dir: Path, *,
-                 sync_dialogs: int = 100, sync_messages: int = 200, auto_download_mb: float = 20):
+                 sync_dialogs: int = 100, sync_messages: int = 200, auto_download_mb: float = 0):
         super().__init__(db)
         _require_telethon()
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -306,26 +306,29 @@ class TelethonTelegram(TelegramGateway):
         return Path(path)
 
     # --------------------------------------------------------------- yozish
-    async def mark_read(self, chat_id: str) -> dict[str, Any] | None:  # pragma: no cover - tarmoq kerak
+    async def mark_read(self, chat_id: str, topic_id: int | None = None) -> dict[str, Any] | None:  # pragma: no cover
         if self._state == "ready":
             try:
                 await self.client.send_read_acknowledge(int(chat_id))
             except Exception as exc:  # noqa: BLE001
                 log.warning("O'qildi belgisi yuborilmadi: %s", exc)
-        return await super().mark_read(chat_id)
+        return await super().mark_read(chat_id, topic_id)
 
     def _need_ready(self) -> None:
         if self._state != "ready":
             raise LoginError("Telegram'ga kirilmagan")
 
-    async def send_message(self, chat_id: str, text: str) -> dict[str, Any]:  # pragma: no cover
+    async def send_message(self, chat_id: str, text: str,
+                           topic_id: int | None = None) -> dict[str, Any]:  # pragma: no cover
         self._need_ready()
-        sent = await self.client.send_message(int(chat_id), text)
+        # Telethon'da forum mavzusiga yozish — mavzuning bosh xabariga javob sifatida.
+        sent = await self.client.send_message(int(chat_id), text, reply_to=topic_id)
         return await self._store(sent, chat_id) or self.message(f"{chat_id}:{sent.id}") or {}
 
-    async def send_file(self, chat_id: str, path: Path, caption: str | None = None) -> dict[str, Any]:  # pragma: no cover
+    async def send_file(self, chat_id: str, path: Path, caption: str | None = None,
+                        topic_id: int | None = None) -> dict[str, Any]:  # pragma: no cover
         self._need_ready()
-        sent = await self.client.send_file(int(chat_id), str(path), caption=caption)
+        sent = await self.client.send_file(int(chat_id), str(path), caption=caption, reply_to=topic_id)
         mid = f"{chat_id}:{sent.id}"
         stored = await self._store(sent, chat_id)
         file_row = self.db.one("SELECT id FROM files WHERE path = ?", [str(path)])

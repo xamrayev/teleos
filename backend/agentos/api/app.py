@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import json
+import mimetypes
+import re
 import secrets
 import shutil
 import tempfile
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
@@ -23,6 +29,7 @@ from ..storage import new_id, now
 from ..telegram import LoginError
 from ..tools import ToolContext, ToolError
 from ..workspace import FOLDERS
+from ..workspace.linked import LinkError
 
 
 # ------------------------------------------------------------------ sxemalar
@@ -39,6 +46,7 @@ class Decision(BaseModel):
 
 class SendMessage(BaseModel):
     text: str = Field(min_length=1)
+    topic_id: int | None = None  # forum guruhining mavzusi
 
 
 class LoginStart(BaseModel):
@@ -103,6 +111,23 @@ class ToolCall(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
+class LinkFolder(BaseModel):
+    path: str
+    name: str | None = None
+    writable: bool = False
+
+
+class LinkPatch(BaseModel):
+    name: str | None = None
+    writable: bool | None = None
+    enabled: bool | None = None
+
+
+class SignRequest(BaseModel):
+    path: str
+    ttl: int = Field(600, ge=10, le=3600)
+
+
 class FileMove(BaseModel):
     folder: str
     name: str | None = None
@@ -123,12 +148,30 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
                        allow_methods=["*"], allow_headers=["*"])
     app.state.aos = aos
 
-    def auth(authorization: str | None = Header(None), request: Request = None) -> None:  # type: ignore[assignment]
+    # Imzolangan havolalar: brauzer yoki tizim ilovasi sarlavha bera olmaydigan joylar (`<img src>`, faylni ochish)
+    # uchun. Asosiy token URL'ga hech qachon tushmaydi; imzo faqat bitta yo'lga va qisqa muddatga amal qiladi.
+    sign_key = secrets.token_bytes(32)  # har ishga tushishda yangi — eski havolalar o'z-o'zidan bekor
+    signable = re.compile(r"^/v1/(files/[^/]+/content|workspace/files/[^/]+/content|messages/[^/]+/(media|preview))$")
+
+    def _sig(path: str, exp: int) -> str:
+        return hmac.new(sign_key, f"{path}\n{exp}".encode(), hashlib.sha256).hexdigest()
+
+    def auth(request: Request, authorization: str | None = Header(None)) -> None:
         if token is None:
             return
-        supplied = (authorization or "").removeprefix("Bearer ").strip() or request.query_params.get("token", "")
-        if not secrets.compare_digest(supplied, token):
-            raise HTTPException(401, "Token noto'g'ri yoki yo'q")
+        supplied = (authorization or "").removeprefix("Bearer ").strip()
+        if supplied and secrets.compare_digest(supplied, token):
+            return
+        q = request.query_params
+        if request.method == "GET" and "sig" in q and signable.match(request.url.path):
+            try:
+                exp = int(q.get("exp", "0"))
+            except ValueError:
+                exp = 0
+            if exp >= time.time() and hmac.compare_digest(q["sig"], _sig(request.url.path, exp)):
+                return
+            raise HTTPException(401, "Havola muddati o'tgan yoki imzo noto'g'ri")
+        raise HTTPException(401, "Token noto'g'ri yoki yo'q")
 
     def nf(what: str) -> HTTPException:
         return HTTPException(404, f"{what} topilmadi")
@@ -151,6 +194,15 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
         return StreamingResponse(gen(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
+    @app.post("/v1/sign", dependencies=D)
+    def sign(body: SignRequest) -> dict[str, Any]:
+        """Bitta fayl/media yo'li uchun qisqa muddatli imzolangan havola (standart 10 daqiqa)."""
+        path = body.path.split("?", 1)[0]
+        if not signable.match(path):
+            raise HTTPException(400, "Bu yo'lni imzolab bo'lmaydi")
+        exp = int(time.time()) + body.ttl
+        return {"url": f"{path}?exp={exp}&sig={_sig(path, exp)}", "expires": exp}
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {"ok": True, "version": __version__, "telegram": aos.telegram.name}
@@ -168,6 +220,18 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
             return await coro
         except LoginError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/v1/agent/info", dependencies=D)
+    def agent_info() -> dict[str, Any]:
+        """Interfeys uchun: qaysi model ishlaydi (kalit va manzil berilmaydi)."""
+        try:
+            name, prof = aos.settings.llm.profile_for(None)
+            model: str | None = prof.model
+        except LookupError:
+            name, model = None, None
+        tools = aos.registry.list()
+        return {"profile": name, "model": model, "language": aos.settings.agent.language,
+                "tools": len(tools), "skills": len(aos.skills.list()) if hasattr(aos.skills, "list") else None}
 
     @app.get("/v1/telegram/status", dependencies=D)
     async def tg_status() -> dict[str, Any]:
@@ -283,11 +347,19 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
             raise nf("Chat")
         return chat
 
-    @app.get("/v1/chats/{chat_id}/messages", dependencies=D)
-    async def chat_messages(chat_id: str, limit: int = 50, before: str | None = None) -> list[dict[str, Any]]:
+    @app.get("/v1/chats/{chat_id}/topics", dependencies=D)
+    def chat_topics(chat_id: str) -> list[dict[str, Any]]:
+        """Forum guruhining mavzulari (oxirgi xabari va o'qilmaganlar soni bilan). Oddiy chatda — []."""
         if aos.telegram.get_chat(chat_id) is None:
             raise nf("Chat")
-        return await aos.telegram.history(chat_id, limit, before)
+        return aos.telegram.list_topics(chat_id)
+
+    @app.get("/v1/chats/{chat_id}/messages", dependencies=D)
+    async def chat_messages(chat_id: str, limit: int = 50, before: str | None = None,
+                            topic_id: int | None = None) -> list[dict[str, Any]]:
+        if aos.telegram.get_chat(chat_id) is None:
+            raise nf("Chat")
+        return await aos.telegram.history(chat_id, limit, before, topic_id)
 
     def _writable_chat(chat_id: str) -> dict[str, Any]:
         chat = aos.telegram.get_chat(chat_id)
@@ -302,12 +374,13 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
         """Foydalanuvchining o'zi yozgan xabari (UI composer) — tasdiq kerak emas."""
         _writable_chat(chat_id)
         try:
-            return await aos.telegram.send_message(chat_id, body.text)
+            return await aos.telegram.send_message(chat_id, body.text, body.topic_id)
         except LoginError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.post("/v1/chats/{chat_id}/files", dependencies=D, status_code=201)
-    async def user_send_file(chat_id: str, file: UploadFile = File(...), caption: str | None = Form(None)) -> dict[str, Any]:
+    async def user_send_file(chat_id: str, file: UploadFile = File(...), caption: str | None = Form(None),
+                             topic_id: int | None = Form(None)) -> dict[str, Any]:
         """Foydalanuvchi yuborgan fayl: avval workspace'ga (Documents/), keyin chatga."""
         _writable_chat(chat_id)
         tmp = Path(tempfile.mkdtemp()) / Path(file.filename or "fayl").name
@@ -316,15 +389,15 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
         row = aos.workspace.add(tmp, "Documents", sender="Siz", source_chat=chat_id, move=True)
         shutil.rmtree(tmp.parent, ignore_errors=True)
         try:
-            msg = await aos.telegram.send_file(chat_id, Path(row["path"]), caption or None)
+            msg = await aos.telegram.send_file(chat_id, Path(row["path"]), caption or None, topic_id)
         except LoginError as exc:
             raise HTTPException(409, str(exc)) from exc
         aos.db.audit("user", "send_file", row["name"], {"chat": chat_id})
         return msg
 
     @app.post("/v1/chats/{chat_id}/read", dependencies=D)
-    async def mark_read(chat_id: str) -> dict[str, Any]:
-        chat = await aos.telegram.mark_read(chat_id)
+    async def mark_read(chat_id: str, topic_id: int | None = None) -> dict[str, Any]:
+        chat = await aos.telegram.mark_read(chat_id, topic_id)
         if chat is None:
             raise nf("Chat")
         return chat
@@ -340,6 +413,39 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
         aos.telegram.emit("chat.updated", {"chat": chat})
         return chat
 
+    async def _media(message_id: str, preview: bool) -> FileResponse:
+        try:
+            path = await aos.telegram.media_file(message_id, preview)
+        except LoginError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        mime = mimetypes.guess_type(path.name)[0]
+        if preview and not mime:
+            mime = "image/jpeg"  # TDLib keshidagi rasm fayllari ko'pincha kengaytmasiz
+        return FileResponse(path, media_type=mime or "application/octet-stream",
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/v1/avatars/{key}", dependencies=D)
+    async def avatar(key: str) -> FileResponse:
+        """Chat (c<id>) yoki foydalanuvchi (u<id>) avatari — kichik rasm, faqat so'ralganda yuklanadi."""
+        if not re.fullmatch(r"[cu]-?\d{1,20}", key):
+            raise HTTPException(400, "Noto'g'ri kalit")
+        try:
+            path = await aos.telegram.avatar(key)
+        except LoginError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return FileResponse(path, media_type=mimetypes.guess_type(path.name)[0] or "image/jpeg",
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/v1/messages/{message_id}/preview", dependencies=D)
+    async def message_preview(message_id: str) -> FileResponse:
+        """Xabardagi rasm/video/stikerning ko'rinish rasmi (interfeys uchun, workspace'ga qo'shilmaydi)."""
+        return await _media(message_id, True)
+
+    @app.get("/v1/messages/{message_id}/media", dependencies=D)
+    async def message_media(message_id: str) -> FileResponse:
+        """Xabardagi to'liq media fayli (masalan, to'liq o'lchamdagi rasm)."""
+        return await _media(message_id, False)
+
     @app.post("/v1/messages/{message_id}/download", dependencies=D)
     async def download_attachment(message_id: str) -> dict[str, Any]:
         """Xabar ilovasini workspace'ning Inbox/ papkasiga oladi va fayl qatorini qaytaradi."""
@@ -349,6 +455,63 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
             raise nf("Xabar") from None
         except LoginError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    # ------------------------------------------- bog'langan papkalar (Workspace)
+    linked = aos.workspace.linked
+
+    def _lf(fn: Any) -> Any:
+        try:
+            return fn()
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'\"")) from None
+        except LinkError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    @app.get("/v1/workspace/folders", dependencies=D)
+    def linked_list() -> list[dict[str, Any]]:
+        """Kompyuterdan bog'langan papkalar."""
+        return linked.list()
+
+    @app.post("/v1/workspace/folders", dependencies=D)
+    async def linked_add(body: LinkFolder) -> dict[str, Any]:
+        """Papkani bog'laydi va skanerlaydi. Fayllar joyida qoladi; standart holatda faqat o'qish."""
+        row = await asyncio.to_thread(lambda: _lf(lambda: linked.link(body.path, body.name, body.writable)))
+        aos.db.audit("user", "link_folder", row["path"], {"writable": body.writable})
+        return row
+
+    @app.patch("/v1/workspace/folders/{folder_id}", dependencies=D)
+    def linked_patch(folder_id: str, body: LinkPatch) -> dict[str, Any]:
+        row = _lf(lambda: linked.update(folder_id, name=body.name, writable=body.writable, enabled=body.enabled))
+        aos.db.audit("user", "update_linked_folder", row["path"], body.model_dump(exclude_none=True))
+        return row
+
+    @app.delete("/v1/workspace/folders/{folder_id}", dependencies=D)
+    def linked_delete(folder_id: str) -> dict[str, Any]:
+        """Bog'lanishni uzadi. Diskdagi fayllarga tegilmaydi."""
+        row = _lf(lambda: linked.get(folder_id))
+        linked.unlink(row["id"])
+        aos.db.audit("user", "unlink_folder", row["path"])
+        return {"ok": True}
+
+    @app.post("/v1/workspace/folders/{folder_id}/rescan", dependencies=D)
+    async def linked_rescan(folder_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(lambda: _lf(lambda: linked.scan(folder_id)))
+
+    @app.get("/v1/workspace/files/{file_id}/text", dependencies=D)
+    def linked_text(file_id: str, max_chars: int = 20000) -> dict[str, Any]:
+        row, path = _lf(lambda: linked.file(file_id))
+        return {"id": row["id"], "name": row["name"], "text": aos.workspace.read_path(path, max_chars=max_chars)}
+
+    @app.get("/v1/workspace/files/{file_id}/content", dependencies=D)
+    def linked_content(file_id: str) -> FileResponse:
+        row, path = _lf(lambda: linked.file(file_id))
+        from ..workspace.linked import guess_mime
+        return FileResponse(str(path), filename=row["name"], media_type=guess_mime(path))
+
+    @app.get("/v1/workspace/search", dependencies=D)
+    def linked_search(q: str | None = None, folder: str | None = None, ext: str | None = None,
+                      limit: int = 50) -> list[dict[str, Any]]:
+        return _lf(lambda: linked.search(q, folder, ext, limit))
 
     # -------------------------------------------------------------- workspace
     @app.get("/v1/files", dependencies=D)

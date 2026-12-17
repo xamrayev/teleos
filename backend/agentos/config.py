@@ -70,7 +70,7 @@ class ServerConfig(BaseModel):
 class AgentConfig(BaseModel):
     max_steps: int = 25
     max_tool_calls_per_step: int = 8
-    tool_result_max_chars: int = 12000
+    tool_result_max_chars: int = 6000
     language: str = "uz"
 
 
@@ -80,12 +80,14 @@ class PermissionsConfig(BaseModel):
 
 
 class TelegramConfig(BaseModel):
-    adapter: Literal["mock", "tdlib", "telethon"] = "mock"
+    adapter: Literal["tdlib", "telethon"] = "tdlib"
     api_id: str | None = None
     api_hash: str | None = None
-    sync_dialogs: int = 100          # ishga tushganda nechta chat sinxronlanadi
+    sync_dialogs: int = 5000         # chatlar ro'yxati (asosiy + arxiv) — amalda hammasi
+    sync_history_chats: int = 100    # shuncha eng faol chatning tarixi oldindan olinadi (qolgani ochilganda)
     sync_messages: int = 200         # har bir chatdan nechta oxirgi xabar
-    auto_download_mb: float = 20     # shu hajmgacha hujjatlar avtomatik Inbox/ ga tushadi (0 — o'chiq)
+    auto_download_mb: float = 0      # >0 bo'lsa, shu hajmgacha hujjatlar avtomatik Inbox/ ga tushadi. Standart: o'chiq —
+                                     # fayllar faqat foydalanuvchi yoki agent so'raganda yuklanadi
 
 
 class SkillsConfig(BaseModel):
@@ -152,9 +154,12 @@ def load_settings(path: str | Path | None = None, home: str | Path | None = None
     raw.setdefault("home", str(home_dir))
     raw.setdefault("workspace", {}).setdefault("path", str(home_dir / "workspace"))
 
-    # Desktop qobig'i Telegram adapterini shu o'zgaruvchi bilan tanlaydi (mock — demo rejim).
+    # Telegram adapterini muhit o'zgaruvchisi bilan almashtirish (tdlib | telethon).
     if adapter := os.environ.get("AGENTOS_TELEGRAM_ADAPTER"):
         raw.setdefault("telegram", {})["adapter"] = adapter
+    # Eski sozlamalardagi `mock` (demo rejim olib tashlangan) — haqiqiy TDLib'ga o'tadi.
+    if (raw.get("telegram") or {}).get("adapter") == "mock":
+        raw["telegram"]["adapter"] = "tdlib"
 
     # Tezkor sozlash: AGENTOS_LLM_* bitta `main` profilini yaratadi/ustidan yozadi.
     base = os.environ.get("AGENTOS_LLM_BASE_URL")
@@ -167,4 +172,10 @@ def load_settings(path: str | Path | None = None, home: str | Path | None = None
             "model": model,
         }
         llm.setdefault("default", "main")
-    return Settings.model_validate(raw)
+    settings = Settings.model_validate(raw)
+    # `api_key: secret:NOM` — kalit konfiguratsiya faylida emas, OS kalit saqlagichida.
+    from .secrets_store import resolve
+
+    for prof in [*settings.llm.profiles.values(), *([settings.embeddings] if settings.embeddings else [])]:
+        prof.api_key = resolve(prof.api_key, Path(settings.home).expanduser())
+    return settings

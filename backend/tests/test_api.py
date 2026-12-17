@@ -118,3 +118,26 @@ async def test_tasks_rules_skills_stats(client_for):
     assert stats["files_by_folder"]["Educational"] == 4
     assert (await c.get("/v1/mcp/servers")).json() == []
     assert "default" in (await c.get("/v1/providers")).json()
+
+
+async def test_token_never_in_url_signed_links_instead(client_for):
+    """`?token=` qabul qilinmaydi; fayl faqat imzolangan, bitta yo'lga va muddatli havola bilan ochiladi."""
+    aos, c = client_for()
+    fid = aos.workspace.list()[0]["id"]
+    anon = httpx.AsyncClient(transport=c._transport, base_url="http://t")
+    path = f"/v1/files/{fid}/content"
+    assert (await anon.get(path, params={"token": TOKEN})).status_code == 401
+
+    signed = (await c.post("/v1/sign", json={"path": path})).json()["url"]
+    assert TOKEN not in signed
+    assert (await anon.get(signed)).status_code == 200
+    # imzo boshqa yo'lga va boshqa amallarga ishlamaydi
+    q = signed.split("?", 1)[1]
+    assert (await anon.get(f"/v1/files/{fid}?{q}")).status_code == 401
+    assert (await anon.get(f"/v1/chats?{q}")).status_code == 401
+    assert (await anon.get(signed.replace("sig=", "sig=0"))).status_code == 401
+    # muddati o'tgan
+    exp = int(q.split("exp=")[1].split("&")[0])
+    assert (await anon.get(signed.replace(f"exp={exp}", "exp=1"))).status_code == 401
+    # API yo'llarini imzolab bo'lmaydi
+    assert (await c.post("/v1/sign", json={"path": "/v1/chats"})).status_code == 400
