@@ -23,7 +23,9 @@ Standart manzil: `http://127.0.0.1:8710`.
 | POST | `/v1/approvals/{id}/approve` · `/reject` — ixtiyoriy `{note}` |
 
 ### Telegram: kirish
-Ilova o'zidan kiradi (Telethon adapteri). Mock adapterda holat doim `ready`.
+Ilova o'zidan kiradi (TDLib yoki Telethon adapteri). Mock adapterda holat doim `ready`.
+`state`: `starting`, `need_credentials`, `logged_out`, `code_sent`, `need_password` (`password_hint` bilan),
+`need_email`/`need_registration` (qo'llanmaydi, `error` da izoh), `offline`, `ready`.
 
 | Metod | Yo'l |
 |---|---|
@@ -107,7 +109,9 @@ data: {"run_id":"r_1","step":{"id":"s_3","kind":"tool","tool":"read_document","t
 | `file.added` | `{file}` — workspace'ga yangi fayl |
 | `telegram.status` | `{adapter, state, user}` — kirish/chiqish |
 
-Maxfiy chat xabarlari umumiy oqimga matni bilan chiqmaydi (faqat `chat.updated`).
+Maxfiy chatlar: mock va Telethon'da faqat `chat.updated` chiqadi. TDLib adapterida `message.new` foydalanuvchi
+interfeysi uchun chiqadi, lekin xabar bazaga yozilmaydi, indekslanmaydi va agent tool'lariga ko'rinmaydi
+(`GET /v1/chats/{id}/messages` uni TDLib'dan to'g'ridan-to'g'ri o'qiydi).
 
 Ulanish uzilsa, `Last-Event-ID` sarlavhasi bilan qayta ulanib, qolgan hodisalarni olish mumkin.
 

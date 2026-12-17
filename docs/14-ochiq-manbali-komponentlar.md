@@ -11,8 +11,9 @@ Yulduzlar soni GitHub'dan olindi (2026-yil dekabr).
 | Agent runtime | [openai/openai-agents-python](https://github.com/openai/openai-agents-python) (`openai-agents`) | MIT | 31k | Agent tsikli, function tool'lar, `needs_approval` (tasdiq), `RunState` (checkpoint va davom ettirish), MCP client, subagentlar (agent-as-tool, handoff), guardrail'lar. `OpenAIChatCompletionsModel` orqali **istalgan OpenAI-mos endpoint** bilan ishlaydi |
 | LLM chaqiruvi | [openai/openai-python](https://github.com/openai/openai-python) | Apache-2.0 | — | `AsyncOpenAI(base_url=...)` — barcha OpenAI-mos provayderlar |
 | MCP | [modelcontextprotocol/python-sdk](https://github.com/modelcontextprotocol/python-sdk) (`mcp` 2.x) | MIT | 25k | O'z MCP serverimiz (`MCPServer`) va tashqi serverlarga ulanish |
-| Telegram (MTProto) | [LonamiWebs/Telethon](https://github.com/LonamiWebs/Telethon) | MIT | 12k | Foydalanuvchi akkaunti bilan ishlash. MVP adapteri |
-| Telegram (keyin) | [tdlib/td](https://github.com/tdlib/td) | BSL-1.0 | 9k | Rasmiy kutubxona. V1.0 adapteri |
+| Telegram | [tdlib/td](https://github.com/tdlib/td) | BSL-1.0 | 9k | Telegram'ning rasmiy mijoz kutubxonasi. Asosiy adapter: maxfiy chatlar, o'z bazasi va fayl keshi, barcha Telegram imkoniyatlari |
+| TDLib Python'ga | [AYMENJD/tdjson](https://github.com/AYMENJD/tdjson) (`tdjson`) | MIT | — | TDLib'ning tayyor yig'ilgan nusxasi (Linux, Windows, macOS wheel'lari). Kompilyatsiya kerak emas |
+| Telegram (zaxira) | [LonamiWebs/Telethon](https://github.com/LonamiWebs/Telethon) | MIT | 12k | Sof Python MTProto. Ixtiyoriy adapter (`.[telethon]`) |
 | Hujjat → matn | [microsoft/markitdown](https://github.com/microsoft/markitdown) | MIT | 202k | DOCX, XLSX, PPTX, PDF, HTML va boshqalarni Markdown'ga aylantiradi |
 | Murakkab PDF (ixtiyoriy) | [docling-project/docling](https://github.com/docling-project/docling) | MIT | 72k | Jadval va skanlarni aniq ajratish; og'ir, shuning uchun ixtiyoriy |
 | DOCX shablon | [elapouya/python-docx-template](https://github.com/elapouya/python-docx-template) (`docxtpl`) | LGPL-2.1 | 2.7k | Word shablonni Jinja2 bilan to'ldirish. Kutubxona sifatida ishlatish mumkin |

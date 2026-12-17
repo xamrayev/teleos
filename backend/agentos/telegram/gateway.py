@@ -109,6 +109,10 @@ class TelegramGateway(ABC):
         params.append(limit)
         return [self._public(m) for m in reversed(self.db.all(sql, params))]
 
+    async def history(self, chat_id: str, limit: int = 50, before: str | None = None) -> list[dict[str, Any]]:
+        """Interfeys uchun chat tarixi. Odatda bazadan; TDLib maxfiy chatlarni to'g'ridan-to'g'ri o'qiydi."""
+        return self.messages(chat_id, limit, before)
+
     def message(self, message_id: str) -> dict[str, Any] | None:
         row = self.db.one("SELECT m.*, f.name AS file_name, f.size AS file_size, f.mime AS file_mime, "
                           "f.folder AS file_folder FROM messages m LEFT JOIN files f ON f.id = m.file_id "

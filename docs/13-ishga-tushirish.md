@@ -22,16 +22,19 @@ agentos init            # ~/.agentos yaratadi, namunaviy sozlama va token
 agentos serve           # http://127.0.0.1:8710  (/docs — OpenAPI)
 ```
 
-Telegram adapteri standart holatda `mock`. Bu namunaviy chatlar bilan ishlaydi, haqiqiy akkaunt kerak emas. Haqiqiy akkaunt uchun quyidagilar kerak:
+Telegram adapteri standart holatda `mock`. Bu namunaviy chatlar bilan ishlaydi, haqiqiy akkaunt kerak emas.
+Haqiqiy akkaunt uchun asosiy adapter — `tdlib` (Telegram'ning rasmiy kutubxonasi; `tdjson` paketi bilan birga
+o'rnatiladi, Linux, Windows va macOS uchun tayyor yig'ilgan):
 
 ```yaml
 telegram:
-  adapter: telethon
-  api_id: ${TG_API_ID}
+  adapter: tdlib           # yoki telethon (zaxira: pip install -e ".[telethon]")
+  api_id: ${TG_API_ID}     # ixtiyoriy: bo'lmasa kirish oynasi so'raydi
   api_hash: ${TG_API_HASH}
 ```
 
-Keyin `agentos telegram login` buyrug'ini bajarish kerak.
+Kirish: desktop ilovaning kirish oynasi yoki terminalda `agentos telegram login` (telefon → kod → 2FA).
+TDLib ma'lumotlari `~/.agentos/telegram/tdlib/` da saqlanadi.
 
 ## CLI
 
@@ -54,7 +57,8 @@ Testlar haqiqiy LLM'ga murojaat qilmaydi. `tests/fakes.py` dagi `FakeModel` oldi
 
 ## Desktop ilova
 
-Alohida dastur: o'z interfeysimiz (React) + Tauri 2 qobig'i + Python backend. Telegram'ga Telethon orqali ulanadi.
+Alohida dastur: o'z interfeysimiz (React) + Tauri 2 qobig'i + Python backend. Telegram'ga TDLib orqali ulanadi
+(`AGENTOS_TELEGRAM_ADAPTER=telethon` yoki `mock` bilan almashtirish mumkin).
 
 ### Talablar
 - Node.js 20+, Rust (stable);

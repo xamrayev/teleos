@@ -55,9 +55,9 @@ Tayyor:
 - desktop ilova: Telegram'ga ilovaning o'zidan kirish (telefon → kod → 2FA), chatlar va xabarlar real vaqtda,
   fayllarni yuklab olish va yuborish, agent paneli haqiqiy run, tasdiq va manbalar bilan; Tauri qobig'i.
 
-Telethon orqali haqiqiy akkaunt bilan ishlash hali amalda sinalmagan. Batafsil: [docs/12-yol-xaritasi.md](docs/12-yol-xaritasi.md).
+Haqiqiy akkaunt bilan TDLib (Telegram'ning rasmiy kutubxonasi) orqali ishlanadi; bu hali haqiqiy akkauntda sinalmagan. Batafsil: [docs/12-yol-xaritasi.md](docs/12-yol-xaritasi.md).
 
-Tayyor ochiq manbali loyihalar ishlatiladi: openai-agents, mcp, Telethon, markitdown, docxtpl va boshqalar. Ro'yxat va litsenziyalar: [docs/14-ochiq-manbali-komponentlar.md](docs/14-ochiq-manbali-komponentlar.md).
+Tayyor ochiq manbali loyihalar ishlatiladi: openai-agents, mcp, TDLib, markitdown, docxtpl va boshqalar. Ro'yxat va litsenziyalar: [docs/14-ochiq-manbali-komponentlar.md](docs/14-ochiq-manbali-komponentlar.md).
 
 ## Hujjatlar
 

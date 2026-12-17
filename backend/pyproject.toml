@@ -21,6 +21,7 @@ dependencies = [
   "markitdown[docx,xlsx,pdf]>=0.1",
   "docxtpl>=0.20",
   "apscheduler>=3.11",
+  "tdjson>=1.8.72",
 ]
 
 [project.optional-dependencies]

@@ -5,7 +5,7 @@
 | **V0.1 — Yadro** | Config, OpenAI-mos LLM gateway, tool reyestri, agent tsikli, checkpoint, tasdiq, SQLite, FastAPI + SSE, Mock Telegram, CLI | `agentos run "..."` mock ma'lumotda ishlaydi; testlar o'tadi |
 | **V0.2 — Skills, MCP, SDK** | Skills yuklagich + tayyor skill'lar, MCP Client/Host, o'z MCP serverimiz, Python va TS SDK | Claude Desktop `agentos mcp serve` orqali chatlarni o'qiy oladi |
 | **V0.3 — Desktop ilova** | `apps/desktop` TS SDK orqali backend'ga ulanadi; umumiy SSE oqimi; Tauri qobig'i backend'ni o'zi ishga tushiradi | UI'dagi barcha ssenariylar haqiqiy agent bilan ishlaydi |
-| **V0.4 — Haqiqiy Telegram** | Telethon adapteri, ilovadan kirish (kod, 2FA), sinxronizatsiya, real vaqt xabarlari, fayllarni yuklab olish | Shaxsiy akkaunt bilan qidiruv va fayl topish |
+| **V0.4 — Haqiqiy Telegram** | TDLib adapteri (Telethon — zaxira), ilovadan kirish (kod, 2FA), sinxronizatsiya, real vaqt xabarlari, fayllarni yuklab olish | Shaxsiy akkaunt bilan qidiruv va fayl topish |
 | **V0.5 — Hujjatlar** | DOCX/XLSX/PDF o'qish va yaratish, shablonlar, diff, versiyalar | Yuklama ssenariysi oxirigacha ishlaydi |
 | **V0.6 — RAG** | Embeddings, sqlite-vec, gibrid qidiruv, Docling | Katta arxivda aniq manbali javoblar |
 | **V0.7 — Vazifalar va avtomatlashtirish** | Va'dalarni ajratish, qoidalar dvigateli, rejalashtiruvchi | «Har juma hisobot» qoidasi o'zi ishlaydi |
@@ -26,17 +26,19 @@
   real vaqtda, ilovalarni yuklab olish va fayl yuborish, agent paneli (qadamlar, tasdiqlar, manbalar, natija fayllari,
   qoralamani chatga qo'yish), chatni agentdan yashirish;
 - Tauri 2 qobig'i: backend'ni bo'sh portda yangi token bilan ishga tushiradi va yopilganda to'xtatadi;
-- 43 ta avtomatik test; interfeys Playwright bilan haqiqiy backend ustida tekshirilgan.
+- 51 ta avtomatik test (TDLib adapteri soxta TDLib bilan tarmoqsiz sinaladi); interfeys Playwright bilan haqiqiy backend ustida tekshirilgan.
 
-**V0.4 (Telethon) — kod yozilgan, haqiqiy akkauntda sinalmagan:**
+**V0.4 (TDLib) — kod yozilgan, haqiqiy akkauntda sinalmagan:**
 - ilovadan kirish (telefon → kod → 2FA), api_id/api_hash'ni ilovada kiritish;
 - chatlar va oxirgi xabarlarni sinxronlash, yangi xabar va «o'qildi» hodisalari;
-- hujjatlarni avtomatik `Inbox/` ga yuklab olish (`telegram.auto_download_mb`).
+- hujjatlarni avtomatik `Inbox/` ga yuklab olish (`telegram.auto_download_mb`);
+- maxfiy chatlar: foydalanuvchiga ko'rinadi, lekin bazaga yozilmaydi va agentga berilmaydi;
+- Telethon adapteri zaxira sifatida qoldi (`telegram.adapter: telethon`).
 Ishlab chiqish muhitidan Telegram serverlariga ulanib bo'lmadi, shuning uchun bu qism birinchi navbatda
 haqiqiy akkaunt bilan tekshirilishi kerak.
 
 **Keyingi qadamlar:**
-- Telethon'ni haqiqiy akkauntda sinash va topilgan xatolarni tuzatish;
+- TDLib adapterini haqiqiy akkauntda sinash va topilgan xatolarni tuzatish;
 - eski xabarlarni yuqoriga aylantirganda yuklash (pagination), rasmlar uchun kichik ko'rinishlar;
 - backend'ni o'rnatma paketga qo'shish (PyInstaller → Tauri `externalBin`);
 - qoidalar dvigateli va rejalashtiruvchi (V0.7).

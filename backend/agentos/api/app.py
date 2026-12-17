@@ -259,10 +259,10 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
         return chat
 
     @app.get("/v1/chats/{chat_id}/messages", dependencies=D)
-    def chat_messages(chat_id: str, limit: int = 50, before: str | None = None) -> list[dict[str, Any]]:
+    async def chat_messages(chat_id: str, limit: int = 50, before: str | None = None) -> list[dict[str, Any]]:
         if aos.telegram.get_chat(chat_id) is None:
             raise nf("Chat")
-        return aos.telegram.messages(chat_id, limit, before)
+        return await aos.telegram.history(chat_id, limit, before)
 
     def _writable_chat(chat_id: str) -> dict[str, Any]:
         chat = aos.telegram.get_chat(chat_id)

@@ -27,7 +27,7 @@ export function FolderRail() {
           <button role="menuitem" onClick={close(() => d({ type: 'ui', patch: { panelOpen: !s.ui.panelOpen } }))}>{s.ui.panelOpen ? 'AI Agent panelini yopish' : 'AI Agent panelini ochish'}</button>
           <button role="menuitem" onClick={close(() => void act.reload())}>Qayta yuklash</button>
           {!isShell() && <button role="menuitem" onClick={close(() => act.connect(null))}>Backend ulanishini o‘zgartirish</button>}
-          {s.tg?.adapter === 'telethon' && s.tg.state === 'ready' && <button role="menuitem" className="danger" onClick={close(() => { if (confirm('Telegram akkauntidan chiqasizmi?')) void act.tg.logout(); })}>Telegram’dan chiqish</button>}
+          {s.tg && s.tg.adapter !== 'mock' && s.tg.state === 'ready' && <button role="menuitem" className="danger" onClick={close(() => { if (confirm('Telegram akkauntidan chiqasizmi?')) void act.tg.logout(); })}>Telegram’dan chiqish</button>}
         </div>
       )}
       {FOLDERS.map(({ id, label, Icon }) => {

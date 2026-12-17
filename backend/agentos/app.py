@@ -53,6 +53,12 @@ class AgentOS:
 
     def _make_telegram(self) -> TelegramGateway:
         tg = self.settings.telegram
+        if tg.adapter == "tdlib":
+            from .telegram.tdlib_adapter import TDLibTelegram
+
+            return TDLibTelegram(self.db, tg.api_id, tg.api_hash, self.settings.home / "telegram",
+                                 sync_dialogs=tg.sync_dialogs, sync_messages=tg.sync_messages,
+                                 auto_download_mb=tg.auto_download_mb)
         if tg.adapter == "telethon":
             from .telegram.telethon_adapter import TelethonTelegram
 

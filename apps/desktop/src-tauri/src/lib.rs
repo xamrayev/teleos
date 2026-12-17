@@ -11,7 +11,7 @@
 //! - ilova yonidagi `agentos` (o'rnatma paketda sidecar sifatida);
 //! - `PATH` dagi `agentos`.
 //!
-//! `AGENTOS_TELEGRAM_ADAPTER=mock` bilan demo ma'lumotlarda ishlaydi; standart — `telethon` (haqiqiy akkaunt).
+//! `AGENTOS_TELEGRAM_ADAPTER=mock` bilan demo ma'lumotlarda ishlaydi; standart — `tdlib` (haqiqiy akkaunt, Telegram’ning rasmiy TDLib kutubxonasi).
 
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -64,7 +64,7 @@ fn spawn_backend(port: u16, token: &str) -> std::io::Result<Child> {
         .env("AGENTOS_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null());
     if std::env::var_os("AGENTOS_TELEGRAM_ADAPTER").is_none() {
-        cmd.env("AGENTOS_TELEGRAM_ADAPTER", "telethon");
+        cmd.env("AGENTOS_TELEGRAM_ADAPTER", "tdlib");
     }
     #[cfg(windows)]
     {

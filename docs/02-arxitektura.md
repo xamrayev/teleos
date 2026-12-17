@@ -31,7 +31,7 @@
 | `tools` | Tool reyestri, ruxsat darajalari, tayyor tool'lar |
 | `skills` | `SKILL.md` papkalarini topish, metadata, to'liq matnni yuklash |
 | `mcp` | MCP Client/Host (tashqi serverlar) va o'z MCP serverimiz |
-| `telegram` | `TelegramGateway` interfeysi: `mock` va `telethon` adapterlari |
+| `telegram` | `TelegramGateway` interfeysi: `tdlib` (asosiy, rasmiy TDLib), `telethon` (zaxira) va `mock` (demo) adapterlari |
 | `workspace` | Fayllar, papka daraxti, versiyalar, dublikatlar |
 | `documents` | DOCX/XLSX/PDF o'qish va yaratish |
 | `tasks`, `rules` | Vazifalar, avtomatlashtirish qoidalari va rejalashtiruvchi |

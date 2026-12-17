@@ -80,7 +80,7 @@ class PermissionsConfig(BaseModel):
 
 
 class TelegramConfig(BaseModel):
-    adapter: Literal["mock", "telethon"] = "mock"
+    adapter: Literal["mock", "tdlib", "telethon"] = "mock"
     api_id: str | None = None
     api_hash: str | None = None
     sync_dialogs: int = 100          # ishga tushganda nechta chat sinxronlanadi

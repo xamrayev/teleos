@@ -11,8 +11,8 @@ export interface Media { kind: 'document' | 'photo' | 'video' | 'audio' | 'voice
 export interface LastMessage { id: string; text: string | null; date: string; out: number; author: string | null; media: Omit<Media, 'downloaded'> | null }
 export interface Chat { id: string; title: string; type: 'personal' | 'group' | 'channel'; subtitle: string | null; secret: number; muted: number; indexed: number; pinned: number | null; unread: number; color: string | null; last?: LastMessage | null }
 export interface Message { id: string; chat_id: string; author: string | null; out: number; date: string; text: string | null; file_id: string | null; reply_to?: string | null; media?: Media | null }
-export type LoginState = 'ready' | 'logged_out' | 'need_credentials' | 'code_sent' | 'need_password' | 'offline';
-export interface TelegramStatus { adapter: 'mock' | 'telethon'; state: LoginState; user: { id?: number; name: string; username?: string | null; phone?: string | null } | null; phone?: string; has_credentials?: boolean; error?: string }
+export type LoginState = 'ready' | 'starting' | 'logged_out' | 'need_credentials' | 'code_sent' | 'need_password' | 'need_email' | 'need_registration' | 'offline';
+export interface TelegramStatus { adapter: 'mock' | 'tdlib' | 'telethon'; state: LoginState; user: { id?: number; name: string; username?: string | null; phone?: string | null } | null; phone?: string; has_credentials?: boolean; password_hint?: string; connection?: string; error?: string }
 export interface FileRow { id: string; path: string; name: string; folder: string; mime: string | null; size: number; sha256: string; source_chat: string | null; sender: string | null; version: string; tag: 'ok' | 'new' | 'dup' | 'unsorted'; created_at: string }
 export interface Task { id: string; title: string; kind: string | null; due: string | null; urgency: number; status: 'open' | 'done'; source_chat: string | null; run_id: string | null; created_at: string }
 export interface Rule { id: string; title: string; text: string; trigger: Record<string, unknown>; actions: string[]; enabled: number; runs: number; created_at: string }

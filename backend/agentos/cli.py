@@ -199,18 +199,43 @@ async def _providers(args: argparse.Namespace) -> None:
 
 
 async def _telegram_login(args: argparse.Namespace) -> None:  # pragma: no cover - interaktiv
-    settings = load_settings(args.config, args.home)
-    tg = settings.telegram
-    if not (tg.api_id and tg.api_hash):
-        sys.exit("agentos.yaml da telegram.api_id va telegram.api_hash ni yozing (my.telegram.org)")
-    from telethon import TelegramClient
+    """Terminaldan Telegram'ga kirish (desktop ilovadagi kirish oynasining o'zi)."""
+    import getpass
 
-    (settings.home / "telegram").mkdir(parents=True, exist_ok=True)
-    client = TelegramClient(str(settings.home / "telegram" / "agentos"), int(tg.api_id), tg.api_hash)
-    await client.start()
-    me = await client.get_me()
-    print(f"Kirildi: {me.first_name}. Endi telegram.adapter: telethon qilib qo'ying.")
-    await client.disconnect()
+    from .app import AgentOS
+    from .telegram import LoginError
+
+    settings = load_settings(args.config, args.home)
+    if settings.telegram.adapter == "mock":
+        settings.telegram.adapter = "tdlib"
+    aos = AgentOS(settings, seed_demo=False)
+    tg = aos.telegram
+    await tg.start()
+    try:
+        st = await tg.status()
+        while st["state"] != "ready":
+            try:
+                if st["state"] in ("need_credentials", "logged_out", "offline"):
+                    api_id = api_hash = None
+                    if not st.get("has_credentials"):
+                        print("api_id va api_hash: https://my.telegram.org → API development tools")
+                        api_id, api_hash = input("api_id: ").strip(), input("api_hash: ").strip()
+                    st = await tg.login_start(input("Telefon (+998...): "), api_id, api_hash)
+                elif st["state"] == "code_sent":
+                    st = await tg.login_code(input("Telegram yuborgan kod: "))
+                elif st["state"] == "need_password":
+                    hint = f" (ishora: {st['password_hint']})" if st.get("password_hint") else ""
+                    st = await tg.login_password(getpass.getpass(f"2FA parol{hint}: "))
+                else:
+                    sys.exit(st.get("error") or f"Kutilmagan holat: {st['state']}")
+            except LoginError as exc:
+                print(f"Xato: {exc}")
+                st = await tg.status()
+        user = st.get("user") or {}
+        print(f"Kirildi: {user.get('name')}. agentos.yaml da telegram.adapter: {tg.name} bo'lsin.")
+    finally:
+        await tg.stop()
+        aos.db.close()
 
 
 def main(argv: list[str] | None = None) -> None:

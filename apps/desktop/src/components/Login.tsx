@@ -88,7 +88,7 @@ export function TelegramLogin() {
     return (
       <Card title="Ikki bosqichli tekshiruv" sub="Akkauntingiz qo‘shimcha parol bilan himoyalangan.">
         <form className="auth-form" onSubmit={run(() => act.tg.password(pw))}>
-          <label>Bulutli parol<input value={pw} onChange={(e) => setPw(e.target.value)} type="password" autoComplete="current-password" autoFocus /></label>
+          <label>Bulutli parol<input placeholder={st.password_hint ? `Ishora: ${st.password_hint}` : undefined} value={pw} onChange={(e) => setPw(e.target.value)} type="password" autoComplete="current-password" autoFocus /></label>
           {error && <p className="auth-err" role="alert">{error}</p>}
           <button className="auth-btn" disabled={busy || !pw}>{busy ? 'Tekshirilmoqda…' : 'Kirish'}</button>
         </form>
@@ -96,7 +96,8 @@ export function TelegramLogin() {
     );
   }
   return (
-    <Card title="Telegram’ga kirish" sub={st.state === 'offline' ? <>Telegram serverlariga ulanib bo‘lmadi{st.error ? ': ' + st.error : ''}. Internetni tekshiring.</> : 'Telefon raqamingizni xalqaro formatda kiriting.'}>
+    <Card title="Telegram’ga kirish" sub={st.state === 'offline' ? 'Telegram serverlariga ulanib bo‘lmadi. Internetni tekshiring.' : st.state === 'starting' ? 'Telegram ishga tushmoqda…' : 'Telefon raqamingizni xalqaro formatda kiriting.'}>
+      {st.error && <p className="auth-err" role="status">{st.error}</p>}
       <form className="auth-form" onSubmit={run(() => act.tg.start(phone, showCreds ? apiId : undefined, showCreds ? apiHash : undefined))}>
         <label>Telefon raqami<input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" autoComplete="tel" autoFocus /></label>
         {showCreds ? (
