@@ -40,9 +40,12 @@ def _chat(cid: int, title: str, ctype: dict[str, Any], *, unread: int = 0, pinne
 
 
 class FakeTdLib:
-    def __init__(self, files_dir: Path, *, password: str | None = None, authorized: bool = False):
+    def __init__(self, files_dir: Path, *, password: str | None = None, authorized: bool = False,
+                 email_required: bool = False, registered: bool = True):
         self.files_dir = files_dir
         self.password = password
+        self.email_required = email_required
+        self.registered = registered
         self.authorized = authorized
         self.out: queue.Queue[bytes] = queue.Queue()
         self.requests: list[dict[str, Any]] = []
@@ -136,18 +139,56 @@ class FakeTdLib:
         if not req["phone_number"].lstrip("+").isdigit():
             return {"@type": "error", "code": 400, "message": "PHONE_NUMBER_INVALID"}
         self._reply(cid, req, self.ok())
-        self._auth(cid, "authorizationStateWaitCode", code_info={"phone_number": req["phone_number"]})
+        self.phone = req["phone_number"]
+        if self.email_required:
+            self._auth(cid, "authorizationStateWaitEmailAddress", allow_apple_id=False, allow_google_id=False)
+        else:
+            self._auth(cid, "authorizationStateWaitCode", code_info={"phone_number": self.phone})
+        return None
+
+    def _after_code(self, cid: int) -> None:
+        if not self.registered:
+            self._auth(cid, "authorizationStateWaitRegistration", terms_of_service={
+                "text": {"@type": "formattedText", "text": "Foydalanish shartlari"}, "min_user_age": 0})
+        elif self.password:
+            self._auth(cid, "authorizationStateWaitPassword", password_hint="mushuk")
+        else:
+            self.authorized = True
+            self._auth(cid, "authorizationStateReady")
+
+    def _setAuthenticationEmailAddress(self, cid: int, req: dict[str, Any]) -> dict[str, Any] | None:
+        if "@" not in req["email_address"]:
+            return {"@type": "error", "code": 400, "message": "EMAIL_INVALID"}
+        self._reply(cid, req, self.ok())
+        self._auth(cid, "authorizationStateWaitEmailCode", allow_apple_id=False, allow_google_id=False,
+                   code_info={"@type": "emailAddressAuthenticationCodeInfo", "email_address_pattern": "b***@mail.uz",
+                              "length": 6},
+                   email_address_reset_state={"@type": "emailAddressResetStateAvailable", "wait_period": 3600})
+        return None
+
+    def _checkAuthenticationEmailCode(self, cid: int, req: dict[str, Any]) -> dict[str, Any] | None:
+        if req["code"] != {"@type": "emailAddressAuthenticationCode", "code": "654321"}:
+            return {"@type": "error", "code": 400, "message": "EMAIL_CODE_INVALID"}
+        self._reply(cid, req, self.ok())
+        self._after_code(cid)
+        return None
+
+    def _resetAuthenticationEmailAddress(self, cid: int, req: dict[str, Any]) -> dict[str, Any] | None:
+        self._reply(cid, req, self.ok())
+        self._auth(cid, "authorizationStateWaitCode", code_info={"phone_number": self.phone})
+        return None
+
+    def _registerUser(self, cid: int, req: dict[str, Any]) -> dict[str, Any] | None:
+        self.registered = True
+        self._reply(cid, req, self.ok())
+        self._after_code(cid)
         return None
 
     def _checkAuthenticationCode(self, cid: int, req: dict[str, Any]) -> dict[str, Any] | None:
         if req["code"] != "12345":
             return {"@type": "error", "code": 400, "message": "PHONE_CODE_INVALID"}
         self._reply(cid, req, self.ok())
-        if self.password:
-            self._auth(cid, "authorizationStateWaitPassword", password_hint="mushuk")
-        else:
-            self.authorized = True
-            self._auth(cid, "authorizationStateReady")
+        self._after_code(cid)
         return None
 
     def _checkAuthenticationPassword(self, cid: int, req: dict[str, Any]) -> dict[str, Any] | None:

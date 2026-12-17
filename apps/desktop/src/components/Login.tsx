@@ -59,6 +59,8 @@ export function OfflineScreen({ error }: { error?: string }) {
   );
 }
 
+const waitText = (sec: number) => (sec >= 86400 ? `${Math.round(sec / 86400)} kun` : sec >= 3600 ? `${Math.round(sec / 3600)} soat` : `${Math.max(1, Math.round(sec / 60))} daqiqa`);
+
 const fmtPhone = (p?: string) => (p ? (p.startsWith('+') ? p : '+' + p) : '');
 
 export function TelegramLogin() {
@@ -71,6 +73,53 @@ export function TelegramLogin() {
   const [showCreds, setShowCreds] = useState(!st.has_credentials);
   const [code, setCode] = useState('');
   const [pw, setPw] = useState('');
+  const [email, setEmail] = useState('');
+  const [emailCode, setEmailCode] = useState('');
+  const [first, setFirst] = useState('');
+  const [last, setLast] = useState('');
+
+  if (st.state === 'need_email') {
+    return (
+      <Card title="Email tasdig‘i" sub="Telegram bu akkauntga kirish uchun email manzilini so‘rayapti. Unga kod yuboriladi.">
+        <form className="auth-form" onSubmit={run(() => act.tg.email(email))}>
+          <label>Email<input value={email} onChange={(e) => setEmail(e.target.value.trim())} type="email" inputMode="email" autoComplete="email" autoFocus /></label>
+          {error && <p className="auth-err" role="alert">{error}</p>}
+          <button className="auth-btn" disabled={busy || !email.includes('@')}>{busy ? 'Yuborilmoqda…' : 'Kod yuborish'}</button>
+        </form>
+      </Card>
+    );
+  }
+  if (st.state === 'email_code_sent') {
+    const reset = st.email_reset;
+    return (
+      <Card title={st.email_pattern || 'Email'} sub="Shu manzilga yuborilgan kodni kiriting.">
+        <form className="auth-form" onSubmit={run(() => act.tg.emailCode(emailCode))}>
+          <label>Emaildagi kod<input value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, ''))} inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={st.code_length || 12} /></label>
+          {error && <p className="auth-err" role="alert">{error}</p>}
+          <button className="auth-btn" disabled={busy || emailCode.length < (st.code_length || 4)}>{busy ? 'Tekshirilmoqda…' : 'Davom etish'}</button>
+          {reset?.available && (
+            <button type="button" className="auth-link" onClick={run(() => act.tg.emailReset())}>
+              Emailga kira olmayapman{reset.wait_period ? ` (tiklash ${waitText(reset.wait_period)} keyin)` : ''}
+            </button>
+          )}
+          {reset && !reset.available && !!reset.reset_in && <p className="auth-note">Email tiklanmoqda: {waitText(reset.reset_in)} qoldi.</p>}
+        </form>
+      </Card>
+    );
+  }
+  if (st.state === 'need_registration') {
+    return (
+      <Card title="Ro‘yxatdan o‘tish" sub="Bu raqam Telegram’da hali yo‘q. Yangi akkaunt uchun ismingizni kiriting.">
+        <form className="auth-form" onSubmit={run(() => act.tg.register(first, last))}>
+          <label>Ism<input value={first} onChange={(e) => setFirst(e.target.value)} autoComplete="given-name" autoFocus /></label>
+          <label>Familiya (ixtiyoriy)<input value={last} onChange={(e) => setLast(e.target.value)} autoComplete="family-name" /></label>
+          {st.terms && <p className="auth-note">{st.terms}</p>}
+          {error && <p className="auth-err" role="alert">{error}</p>}
+          <button className="auth-btn" disabled={busy || !first.trim()}>{busy ? 'Yaratilmoqda…' : 'Ro‘yxatdan o‘tish'}</button>
+        </form>
+      </Card>
+    );
+  }
 
   if (st.state === 'code_sent') {
     return (

@@ -55,6 +55,15 @@ class LoginPassword(BaseModel):
     password: str = Field(min_length=1)
 
 
+class LoginEmail(BaseModel):
+    email: str = Field(min_length=3)
+
+
+class Register(BaseModel):
+    first_name: str = Field(min_length=1)
+    last_name: str = ""
+
+
 class ChatPatch(BaseModel):
     indexed: bool | None = None
     muted: bool | None = None
@@ -175,6 +184,22 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
     @app.post("/v1/telegram/login/password", dependencies=D)
     async def tg_login_password(body: LoginPassword) -> dict[str, Any]:
         return await _login(aos.telegram.login_password(body.password))
+
+    @app.post("/v1/telegram/login/email", dependencies=D)
+    async def tg_login_email(body: LoginEmail) -> dict[str, Any]:
+        return await _login(aos.telegram.login_email(body.email))
+
+    @app.post("/v1/telegram/login/email-code", dependencies=D)
+    async def tg_login_email_code(body: LoginCode) -> dict[str, Any]:
+        return await _login(aos.telegram.login_email_code(body.code))
+
+    @app.post("/v1/telegram/login/email-reset", dependencies=D)
+    async def tg_login_email_reset() -> dict[str, Any]:
+        return await _login(aos.telegram.login_email_reset())
+
+    @app.post("/v1/telegram/register", dependencies=D)
+    async def tg_register(body: Register) -> dict[str, Any]:
+        return await _login(aos.telegram.register(body.first_name, body.last_name))
 
     @app.post("/v1/telegram/logout", dependencies=D)
     async def tg_logout() -> dict[str, Any]:

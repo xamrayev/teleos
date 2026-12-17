@@ -26,10 +26,11 @@
   real vaqtda, ilovalarni yuklab olish va fayl yuborish, agent paneli (qadamlar, tasdiqlar, manbalar, natija fayllari,
   qoralamani chatga qo'yish), chatni agentdan yashirish;
 - Tauri 2 qobig'i: backend'ni bo'sh portda yangi token bilan ishga tushiradi va yopilganda to'xtatadi;
-- 51 ta avtomatik test (TDLib adapteri soxta TDLib bilan tarmoqsiz sinaladi); interfeys Playwright bilan haqiqiy backend ustida tekshirilgan.
+- 55 ta avtomatik test (TDLib adapteri soxta TDLib bilan tarmoqsiz sinaladi); interfeys Playwright bilan haqiqiy backend ustida tekshirilgan.
 
 **V0.4 (TDLib) — kod yozilgan, haqiqiy akkauntda sinalmagan:**
-- ilovadan kirish (telefon → kod → 2FA), api_id/api_hash'ni ilovada kiritish;
+- ilovadan kirish (telefon → kod → 2FA; Telegram so'rasa email va emaildagi kod; yangi raqam uchun ro'yxatdan o'tish),
+  api_id/api_hash'ni ilovada kiritish;
 - chatlar va oxirgi xabarlarni sinxronlash, yangi xabar va «o'qildi» hodisalari;
 - hujjatlarni avtomatik `Inbox/` ga yuklab olish (`telegram.auto_download_mb`);
 - maxfiy chatlar: foydalanuvchiga ko'rinadi, lekin bazaga yozilmaydi va agentga berilmaydi;

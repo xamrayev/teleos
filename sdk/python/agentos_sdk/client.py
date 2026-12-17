@@ -142,6 +142,18 @@ class Telegram(_Section):
     def login_password(self, password: str) -> dict[str, Any]:
         return self._c._req("POST", "/v1/telegram/login/password", json={"password": password})
 
+    def login_email(self, email: str) -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/login/email", json={"email": email})
+
+    def login_email_code(self, code: str) -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/login/email-code", json={"code": code})
+
+    def login_email_reset(self) -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/login/email-reset")
+
+    def register(self, first_name: str, last_name: str = "") -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/register", json={"first_name": first_name, "last_name": last_name})
+
     def logout(self) -> dict[str, Any]:
         return self._c._req("POST", "/v1/telegram/logout")
 

@@ -64,6 +64,85 @@ async def test_login_flow_with_2fa(tmp_path):
         await tg.stop()
 
 
+async def test_email_login_and_reset(tmp_path):
+    tg, lib = make(tmp_path, email_required=True, password="sir")
+    await tg.start()
+    try:
+        with pytest.raises(LoginError, match="Email hozir"):
+            await tg.login_email("b@mail.uz")
+        st = await tg.login_start("+998901234567")
+        assert st["state"] == "need_email"
+        with pytest.raises(LoginError, match="Email manzili noto'g'ri"):
+            await tg.login_email("yo'q")
+        st = await tg.login_email("bek@mail.uz")
+        assert st["state"] == "email_code_sent" and st["email_pattern"] == "b***@mail.uz" and st["code_length"] == 6
+        assert st["email_reset"] == {"available": True, "wait_period": 3600}
+        with pytest.raises(LoginError, match="Emaildagi kod noto'g'ri"):
+            await tg.login_email_code("111111")
+        st = await tg.login_email_code("654321")
+        assert st["state"] == "need_password"
+        st = await tg.login_password("sir")
+        assert st["state"] == "ready"
+        await ready(tg)
+    finally:
+        await tg.stop()
+    # emailga kirib bo'lmasa: tiklash → kod telefonga
+    tg, lib = make(tmp_path / "b", email_required=True)
+    await tg.start()
+    try:
+        await tg.login_start("+998901234567")
+        await tg.login_email("bek@mail.uz")
+        st = await tg.login_email_reset()
+        assert st["state"] == "code_sent"
+        assert (await tg.login_code("12345"))["state"] == "ready"
+    finally:
+        await tg.stop()
+
+
+async def test_registration(tmp_path):
+    tg, _ = make(tmp_path, registered=False)
+    await tg.start()
+    try:
+        await tg.login_start("+998901234567")
+        st = await tg.login_code("12345")
+        assert st["state"] == "need_registration" and st["terms"] == "Foydalanish shartlari"
+        with pytest.raises(LoginError, match="Ismni"):
+            await tg.register("  ")
+        st = await tg.register("Bekzod", "X")
+        assert st["state"] == "ready"
+        await ready(tg)
+    finally:
+        await tg.stop()
+
+
+async def test_email_login_via_api(make_os, tmp_path):
+    tg, _ = make(tmp_path, email_required=True)
+    aos = make_os()
+    tg.db = aos.db
+    aos.telegram = tg
+    await tg.start()
+    try:
+        c = httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(aos, TOKEN)), base_url="http://t",
+                              headers={"Authorization": f"Bearer {TOKEN}"})
+        assert (await c.post("/v1/telegram/login/start", json={"phone": "+998901234567"})).json()["state"] == "need_email"
+        r = await c.post("/v1/telegram/login/email", json={"email": "bek@mail.uz"})
+        assert r.json()["state"] == "email_code_sent"
+        r = await c.post("/v1/telegram/login/email-code", json={"code": "000000"})
+        assert r.status_code == 400 and "kod" in r.json()["detail"]
+        r = await c.post("/v1/telegram/login/email-code", json={"code": "654321"})
+        assert r.json()["state"] == "ready"
+    finally:
+        await tg.stop()
+
+
+async def test_mock_adapter_rejects_email(make_os):
+    aos = make_os()
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(aos, TOKEN)), base_url="http://t",
+                          headers={"Authorization": f"Bearer {TOKEN}"})
+    r = await c.post("/v1/telegram/login/email", json={"email": "a@b.uz"})
+    assert r.status_code == 400
+
+
 async def test_credentials_from_login_screen(tmp_path):
     lib = FakeTdLib(tmp_path / "tdfiles")
     tg = TDLibTelegram(Database(":memory:"), None, None, tmp_path / "tg", lib=lib)

@@ -65,7 +65,8 @@ class TelegramGateway(ABC):
 
     # --- kirish (login) ---------------------------------------------------
     async def status(self) -> dict[str, Any]:
-        """{adapter, state: ready|logged_out|need_credentials|code_sent|need_password, user?}"""
+        """{adapter, state: ready|logged_out|need_credentials|code_sent|need_password|need_email|email_code_sent|
+        need_registration|offline|starting, user?}"""
         return {"adapter": self.name, "state": "ready", "user": {"name": "Demo foydalanuvchi"}}
 
     async def login_start(self, phone: str, api_id: str | None = None, api_hash: str | None = None) -> dict[str, Any]:
@@ -76,6 +77,18 @@ class TelegramGateway(ABC):
 
     async def login_password(self, password: str) -> dict[str, Any]:
         return await self.status()
+
+    async def login_email(self, email: str) -> dict[str, Any]:
+        raise LoginError("Bu adapter email orqali kirishni qo'llamaydi")
+
+    async def login_email_code(self, code: str) -> dict[str, Any]:
+        raise LoginError("Bu adapter email orqali kirishni qo'llamaydi")
+
+    async def login_email_reset(self) -> dict[str, Any]:
+        raise LoginError("Bu adapter email orqali kirishni qo'llamaydi")
+
+    async def register(self, first_name: str, last_name: str = "") -> dict[str, Any]:
+        raise LoginError("Bu adapter ro'yxatdan o'tishni qo'llamaydi")
 
     async def logout(self) -> dict[str, Any]:
         raise LoginError("Bu adapterda chiqish yo'q")

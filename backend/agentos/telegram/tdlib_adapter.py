@@ -40,6 +40,14 @@ ERRORS = {
     "PASSWORD_HASH_INVALID": "Parol noto'g'ri",
     "API_ID_INVALID": "api_id yoki api_hash noto'g'ri",
     "API_ID_PUBLISHED_FLOOD": "Bu api_id juda ko'p ishlatilgan. my.telegram.org dan o'zingiznikini oling",
+    "EMAIL_INVALID": "Email manzili noto'g'ri",
+    "EMAIL_NOT_ALLOWED": "Bu email manzilidan foydalanib bo'lmaydi",
+    "EMAIL_CODE_INVALID": "Emaildagi kod noto'g'ri",
+    "CODE_INVALID": "Emaildagi kod noto'g'ri",
+    "EMAIL_VERIFY_EXPIRED": "Email kodining muddati o'tdi. Qaytadan email kiriting",
+    "EMAIL_HASH_EXPIRED": "Email kodining muddati o'tdi. Qaytadan email kiriting",
+    "FIRSTNAME_INVALID": "Ism noto'g'ri",
+    "LASTNAME_INVALID": "Familiya noto'g'ri",
 }
 
 SERVICE = {
@@ -59,7 +67,7 @@ AUTH_STATE = {
     "authorizationStateWaitCode": "code_sent",
     "authorizationStateWaitPassword": "need_password",
     "authorizationStateWaitEmailAddress": "need_email",
-    "authorizationStateWaitEmailCode": "need_email",
+    "authorizationStateWaitEmailCode": "email_code_sent",
     "authorizationStateWaitOtherDeviceConfirmation": "logged_out",
     "authorizationStateWaitRegistration": "need_registration",
     "authorizationStateReady": "ready",
@@ -271,11 +279,19 @@ class TDLibTelegram(TelegramGateway):
             out["phone"] = self._auth_info.get("code_info", {}).get("phone_number") or getattr(self, "_phone", None)
         if state == "need_password" and self._auth_info.get("password_hint"):
             out["password_hint"] = self._auth_info["password_hint"]
-        if state == "need_email":
-            out["error"] = "Bu akkaunt kirish uchun email tasdig'ini talab qiladi. Hozircha qo'llanmaydi: rasmiy ilovada bir marta kiring."
-        elif state == "need_registration":
-            out["error"] = "Bu raqam Telegram'da ro'yxatdan o'tmagan. Avval rasmiy ilovada ro'yxatdan o'ting."
-        elif self._error:
+        if state == "email_code_sent":
+            info = self._auth_info.get("code_info") or {}
+            out["email_pattern"] = info.get("email_address_pattern")
+            out["code_length"] = info.get("length") or None
+            reset = self._auth_info.get("email_address_reset_state") or {}
+            if reset.get("@type") == "emailAddressResetStateAvailable":
+                out["email_reset"] = {"available": True, "wait_period": reset.get("wait_period", 0)}
+            elif reset.get("@type") == "emailAddressResetStatePending":
+                out["email_reset"] = {"available": False, "reset_in": reset.get("reset_in", 0)}
+        if state == "need_registration":
+            tos = self._auth_info.get("terms_of_service") or {}
+            out["terms"] = _text(tos.get("text"))
+        if self._error:
             out["error"] = self._error
         return out
 
@@ -335,6 +351,50 @@ class TDLibTelegram(TelegramGateway):
             raise _err(exc) from None
         await self._wait_auth(lambda s: s != "authorizationStateWaitPassword", 15)
         return await self.status()
+
+    async def _auth_call(self, expected: str, request: dict[str, Any], wrong_state: str) -> dict[str, Any]:
+        """Kirish bosqichidagi so'rov: holat to'g'riligini tekshiradi, yuboradi va keyingi holatni kutadi."""
+        td = await self._td()
+        if self._auth != expected:
+            raise LoginError(wrong_state)
+        try:
+            await td.call(request)
+        except TdError as exc:
+            raise _err(exc) from None
+        except TimeoutError:
+            raise LoginError("Telegram serverlariga ulanib bo'lmadi. Internetni tekshiring") from None
+        await self._wait_auth(lambda s: s != expected, 15)
+        return await self.status()
+
+    async def login_email(self, email: str) -> dict[str, Any]:
+        email = email.strip()
+        if "@" not in email:
+            raise LoginError("Email manzili noto'g'ri")
+        return await self._auth_call("authorizationStateWaitEmailAddress",
+                                     {"@type": "setAuthenticationEmailAddress", "email_address": email},
+                                     "Email hozir talab qilinmayapti")
+
+    async def login_email_code(self, code: str) -> dict[str, Any]:
+        return await self._auth_call(
+            "authorizationStateWaitEmailCode",
+            {"@type": "checkAuthenticationEmailCode",
+             "code": {"@type": "emailAddressAuthenticationCode", "code": code.strip()}},
+            "Avval email manzilini kiriting")
+
+    async def login_email_reset(self) -> dict[str, Any]:
+        """Emailga kirib bo'lmasa: Telegram belgilagan kutish muddatidan keyin kod telefonga qayta yuboriladi."""
+        return await self._auth_call("authorizationStateWaitEmailCode",
+                                     {"@type": "resetAuthenticationEmailAddress"},
+                                     "Email tiklash hozir mumkin emas")
+
+    async def register(self, first_name: str, last_name: str = "") -> dict[str, Any]:
+        if not first_name.strip():
+            raise LoginError("Ismni kiriting")
+        return await self._auth_call(
+            "authorizationStateWaitRegistration",
+            {"@type": "registerUser", "first_name": first_name.strip(), "last_name": last_name.strip(),
+             "disable_notification": False},
+            "Ro'yxatdan o'tish hozir talab qilinmayapti")
 
     async def logout(self) -> dict[str, Any]:
         td = await self._td()

@@ -189,6 +189,10 @@ export interface Actions {
     start: (phone: string, apiId?: string, apiHash?: string) => Promise<void>;
     code: (code: string) => Promise<void>;
     password: (pw: string) => Promise<void>;
+    email: (email: string) => Promise<void>;
+    emailCode: (code: string) => Promise<void>;
+    emailReset: () => Promise<void>;
+    register: (firstName: string, lastName: string) => Promise<void>;
     logout: () => Promise<void>;
   };
 }
@@ -429,6 +433,10 @@ export function StoreProvider({ children, conn: initial }: { children: ReactNode
       start: async (phone, apiId, apiHash) => afterLogin(await api.telegram.loginStart(phone, { apiId, apiHash })),
       code: async (code) => afterLogin(await api.telegram.loginCode(code)),
       password: async (pw) => afterLogin(await api.telegram.loginPassword(pw)),
+      email: async (email) => afterLogin(await api.telegram.loginEmail(email)),
+      emailCode: async (code) => afterLogin(await api.telegram.loginEmailCode(code)),
+      emailReset: async () => afterLogin(await api.telegram.loginEmailReset()),
+      register: async (first, last) => afterLogin(await api.telegram.register(first, last)),
       logout: async () => {
         try { d({ type: 'set', patch: { tg: await api.telegram.logout(), chats: [], messages: {} } }); } catch (e) { fail(e); }
       },

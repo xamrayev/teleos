@@ -223,6 +223,14 @@ async def _telegram_login(args: argparse.Namespace) -> None:  # pragma: no cover
                     st = await tg.login_start(input("Telefon (+998...): "), api_id, api_hash)
                 elif st["state"] == "code_sent":
                     st = await tg.login_code(input("Telegram yuborgan kod: "))
+                elif st["state"] == "need_email":
+                    st = await tg.login_email(input("Telegram kirish uchun email so'rayapti. Email: "))
+                elif st["state"] == "email_code_sent":
+                    st = await tg.login_email_code(input(f"{st.get('email_pattern') or 'Email'}ga kelgan kod: "))
+                elif st["state"] == "need_registration":
+                    if st.get("terms"):
+                        print(st["terms"])
+                    st = await tg.register(input("Ism: "), input("Familiya (ixtiyoriy): "))
                 elif st["state"] == "need_password":
                     hint = f" (ishora: {st['password_hint']})" if st.get("password_hint") else ""
                     st = await tg.login_password(getpass.getpass(f"2FA parol{hint}: "))

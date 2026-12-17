@@ -25,7 +25,8 @@ Standart manzil: `http://127.0.0.1:8710`.
 ### Telegram: kirish
 Ilova o'zidan kiradi (TDLib yoki Telethon adapteri). Mock adapterda holat doim `ready`.
 `state`: `starting`, `need_credentials`, `logged_out`, `code_sent`, `need_password` (`password_hint` bilan),
-`need_email`/`need_registration` (qo'llanmaydi, `error` da izoh), `offline`, `ready`.
+`need_email`, `email_code_sent` (`email_pattern`, `code_length`, `email_reset`), `need_registration` (`terms`),
+`offline`, `ready`. Email va ro'yxatdan o'tish faqat TDLib adapterida; boshqalari 400 qaytaradi.
 
 | Metod | Yo'l |
 |---|---|
@@ -33,6 +34,10 @@ Ilova o'zidan kiradi (TDLib yoki Telethon adapteri). Mock adapterda holat doim `
 | POST | `/v1/telegram/login/start` `{phone, api_id?, api_hash?}` — kod yuboriladi. api_id/api_hash faqat birinchi marta (my.telegram.org) |
 | POST | `/v1/telegram/login/code` `{code}` → `ready` yoki `need_password` |
 | POST | `/v1/telegram/login/password` `{password}` — ikki bosqichli tekshiruv |
+| POST | `/v1/telegram/login/email` `{email}` — Telegram kirish uchun email so'raganda |
+| POST | `/v1/telegram/login/email-code` `{code}` — emailga kelgan kod |
+| POST | `/v1/telegram/login/email-reset` — emailga kira olmasa: kod telefonga qayta yuboriladi |
+| POST | `/v1/telegram/register` `{first_name, last_name?}` — raqam Telegram'da yo'q bo'lsa |
 | POST | `/v1/telegram/logout` |
 
 `state`: `need_credentials` → `logged_out` → `code_sent` → (`need_password`) → `ready`. Tarmoq yo'q bo'lsa — `offline` (+ `error`).

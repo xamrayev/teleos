@@ -100,6 +100,10 @@ export class AgentOS {
       this.request<TelegramStatus>('POST', '/v1/telegram/login/start', { json: { phone, api_id: creds.apiId, api_hash: creds.apiHash } }),
     loginCode: (code: string) => this.request<TelegramStatus>('POST', '/v1/telegram/login/code', { json: { code } }),
     loginPassword: (password: string) => this.request<TelegramStatus>('POST', '/v1/telegram/login/password', { json: { password } }),
+    loginEmail: (email: string) => this.request<TelegramStatus>('POST', '/v1/telegram/login/email', { json: { email } }),
+    loginEmailCode: (code: string) => this.request<TelegramStatus>('POST', '/v1/telegram/login/email-code', { json: { code } }),
+    loginEmailReset: () => this.request<TelegramStatus>('POST', '/v1/telegram/login/email-reset'),
+    register: (firstName: string, lastName = '') => this.request<TelegramStatus>('POST', '/v1/telegram/register', { json: { first_name: firstName, last_name: lastName } }),
     logout: () => this.request<TelegramStatus>('POST', '/v1/telegram/logout'),
   };
 
