@@ -4,8 +4,8 @@
 |---|---|---|
 | **V0.1 — Yadro** | Config, OpenAI-mos LLM gateway, tool reyestri, agent tsikli, checkpoint, tasdiq, SQLite, FastAPI + SSE, Mock Telegram, CLI | `agentos run "..."` mock ma'lumotda ishlaydi; testlar o'tadi |
 | **V0.2 — Skills, MCP, SDK** | Skills yuklagich + tayyor skill'lar, MCP Client/Host, o'z MCP serverimiz, Python va TS SDK | Claude Desktop `agentos mcp serve` orqali chatlarni o'qiy oladi |
-| **V0.3 — Desktop ulanishi** | `apps/desktop` mock o'rniga TS SDK orqali backend'ga ulanadi; Tauri qobig'i | UI'dagi barcha ssenariylar haqiqiy agent bilan ishlaydi |
-| **V0.4 — Haqiqiy Telegram** | Telethon adapteri, login, sinxronizatsiya, fayllarni yuklab olish | Shaxsiy akkaunt bilan qidiruv va fayl topish |
+| **V0.3 — Desktop ilova** | `apps/desktop` TS SDK orqali backend'ga ulanadi; umumiy SSE oqimi; Tauri qobig'i backend'ni o'zi ishga tushiradi | UI'dagi barcha ssenariylar haqiqiy agent bilan ishlaydi |
+| **V0.4 — Haqiqiy Telegram** | Telethon adapteri, ilovadan kirish (kod, 2FA), sinxronizatsiya, real vaqt xabarlari, fayllarni yuklab olish | Shaxsiy akkaunt bilan qidiruv va fayl topish |
 | **V0.5 — Hujjatlar** | DOCX/XLSX/PDF o'qish va yaratish, shablonlar, diff, versiyalar | Yuklama ssenariysi oxirigacha ishlaydi |
 | **V0.6 — RAG** | Embeddings, sqlite-vec, gibrid qidiruv, Docling | Katta arxivda aniq manbali javoblar |
 | **V0.7 — Vazifalar va avtomatlashtirish** | Va'dalarni ajratish, qoidalar dvigateli, rejalashtiruvchi | «Har juma hisobot» qoidasi o'zi ishlaydi |
@@ -15,16 +15,28 @@
 
 ## Hozirgi holat (2026-yil dekabr)
 
-**Tayyor (V0.1–V0.2):**
-- backend yadrosi: config, LLM ulanishi, tool reyestri va 24 ta tool, agent runtime (tasdiq, checkpoint);
-- SQLite + FTS5, Mock Telegram, workspace va versiyalar;
-- REST + SSE API, CLI;
+**Tayyor (V0.1–V0.3):**
+- backend yadrosi: config, LLM ulanishi, tool reyestri va 25 ta tool, agent runtime (tasdiq, checkpoint);
+- SQLite + FTS5 (xabar matni va ilova nomi), Mock Telegram, workspace va versiyalar;
+- REST API, run oqimi va umumiy SSE oqimi (`/v1/events`), CLI;
 - 9 ta tayyor skill;
 - MCP Host va o'z MCP serverimiz;
 - Python va TypeScript SDK;
-- 34 ta avtomatik test.
+- desktop ilova (`apps/desktop`): backend'ga ulangan interfeys, Telegram'ga kirish oynasi, chatlar va xabarlar
+  real vaqtda, ilovalarni yuklab olish va fayl yuborish, agent paneli (qadamlar, tasdiqlar, manbalar, natija fayllari,
+  qoralamani chatga qo'yish), chatni agentdan yashirish;
+- Tauri 2 qobig'i: backend'ni bo'sh portda yangi token bilan ishga tushiradi va yopilganda to'xtatadi;
+- 43 ta avtomatik test; interfeys Playwright bilan haqiqiy backend ustida tekshirilgan.
 
-**Yozilgan, lekin haqiqiy akkauntda sinalmagan:**
-- Telethon adapteri (V0.4).
+**V0.4 (Telethon) — kod yozilgan, haqiqiy akkauntda sinalmagan:**
+- ilovadan kirish (telefon → kod → 2FA), api_id/api_hash'ni ilovada kiritish;
+- chatlar va oxirgi xabarlarni sinxronlash, yangi xabar va «o'qildi» hodisalari;
+- hujjatlarni avtomatik `Inbox/` ga yuklab olish (`telegram.auto_download_mb`).
+Ishlab chiqish muhitidan Telegram serverlariga ulanib bo'lmadi, shuning uchun bu qism birinchi navbatda
+haqiqiy akkaunt bilan tekshirilishi kerak.
 
-**Interfeys:** `apps/desktop` hozircha namunaviy ma'lumotlar bilan ishlaydi. TS SDK orqali backend'ga ulanishi V0.3 da.
+**Keyingi qadamlar:**
+- Telethon'ni haqiqiy akkauntda sinash va topilgan xatolarni tuzatish;
+- eski xabarlarni yuqoriga aylantirganda yuklash (pagination), rasmlar uchun kichik ko'rinishlar;
+- backend'ni o'rnatma paketga qo'shish (PyInstaller → Tauri `externalBin`);
+- qoidalar dvigateli va rejalashtiruvchi (V0.7).

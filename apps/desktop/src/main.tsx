@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource/roboto/400.css';
 import '@fontsource/roboto/500.css';
 import './styles.css';
-import { StoreProvider, useStore } from './state/store';
+import { StoreProvider, initialConn, useStore } from './state/store';
+import { ConnectScreen, OfflineScreen, TelegramLogin } from './components/Login';
 import { ChatList, ChatView, FolderRail } from './components/Telegram';
 import { AgentPanel } from './components/AgentPanel';
 
@@ -58,6 +59,15 @@ function useAgentWidth() {
 }
 
 function App() {
+  const { s, act } = useStore();
+  if (s.conn === 'auth') return <ConnectScreen initial={initialConn()} error={s.connError} onConnect={act.connect} />;
+  if (s.conn === 'offline') return <OfflineScreen error={s.connError} />;
+  if (s.conn === 'connecting' && !s.tg) return <div className="boot" aria-busy="true">Agent OS yuklanmoqda…</div>;
+  if (s.tg && s.tg.state !== 'ready') return <TelegramLogin />;
+  return <Workspace />;
+}
+
+function Workspace() {
   const { s, d } = useStore();
   const { width, dragging, startDrag, onKey, reset } = useAgentWidth();
 
@@ -106,7 +116,7 @@ function App() {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <StoreProvider>
+    <StoreProvider conn={initialConn()}>
       <App />
     </StoreProvider>
   </StrictMode>,

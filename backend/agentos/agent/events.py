@@ -53,12 +53,26 @@ class EventBus:
         finally:
             self._subs[run_id].discard(q)
 
-    async def subscribe_all(self) -> AsyncIterator[dict[str, Any]]:
+    def last_id(self) -> int:
+        row = self.db.one("SELECT COALESCE(MAX(id), 0) AS n FROM events")
+        return int(row["n"]) if row else 0
+
+    async def subscribe_all(self, after: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        """Barcha hodisalar (runlar, tasdiqlar, Telegram). `after` berilsa — o'sha joydan qayta o'ynatadi."""
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._global.add(q)
         try:
+            last = self.last_id() if after is None else after
+            if after is not None:
+                for ev in self.db.all("SELECT * FROM events WHERE id > ? ORDER BY id LIMIT 5000", [after]):
+                    last = ev["id"]
+                    yield ev
             while True:
-                yield await q.get()
+                ev = await q.get()
+                if ev["id"] <= last:
+                    continue
+                last = ev["id"]
+                yield ev
         finally:
             self._global.discard(q)
 

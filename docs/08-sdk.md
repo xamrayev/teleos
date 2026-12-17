@@ -56,7 +56,14 @@ for await (const ev of client.runs.stream(run.id)) {
 }
 ```
 
-Desktop ilova (`apps/desktop`) backend bilan shu SDK orqali gaplashadi (V0.3).
+Desktop ilova (`apps/desktop`) backend bilan shu SDK orqali gaplashadi: barcha ma'lumotni REST'dan oladi
+va bitta umumiy oqimni tinglaydi:
+
+```ts
+for await (const ev of client.events()) {
+  if (ev.type === 'message.new') console.log(ev.data.chat.title, ev.data.message.text);
+}
+```
 
 ## SDK qamrovi
 
@@ -64,7 +71,9 @@ Desktop ilova (`apps/desktop`) backend bilan shu SDK orqali gaplashadi (V0.3).
 |---|---|
 | `runs` | create, get, list, stream, wait, run (Python), pause, resume, cancel |
 | `approvals` | list, approve, reject |
-| `chats` | list, get, messages, send (foydalanuvchi nomidan, UI composer kabi) |
+| `chats` | list, get, messages, send, sendFile / send_file, read, update (indekslash), download (ilovani Inbox'ga) |
+| `telegram` | status, loginStart / login_start, loginCode, loginPassword, logout |
+| `events()` | umumiy SSE oqimi: run, tasdiq va Telegram hodisalari |
 | `files` | list, folders, get, text, versions, download/contentUrl, upload, move |
 | `tasks` | list, create, update, delete |
 | `rules` | list, create, update, toggle, delete |

@@ -9,8 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from ..storage import Database
-from .gateway import TelegramGateway
+from ..storage import Database, new_id, now
+from .gateway import LoginError, TelegramGateway
 
 CHATS = [
     ("kafedra", "Kafedra — umumiy", "group", "24 a'zo", 0, 0, "#e17076"),
@@ -52,15 +52,25 @@ def seed(db: Database, file_ids: dict[str, str] | None = None) -> None:
         return
     for cid, title, typ, sub, secret, muted, color in CHATS:
         db.insert("chats", {"id": cid, "title": title, "type": typ, "subtitle": sub, "secret": secret,
-                            "muted": muted, "color": color, "indexed": 0 if secret else 1})
+                            "muted": muted, "color": color, "indexed": 0 if secret else 1,
+                            "unread": {"oquv": 1, "lms": 2}.get(cid, 0)})
     base = datetime.now(timezone.utc)
     for i, (chat, out, hours, author, text, fname) in enumerate(MESSAGES, 1):
         db.insert("messages", {
             "id": f"m{i}", "chat_id": chat, "author": "Siz" if out else author, "out": int(out),
             "date": (base - timedelta(hours=hours)).isoformat(timespec="seconds"),
-            "text": text or (f"[fayl] {fname}" if fname else None),
+            "text": text,
             "file_id": (file_ids or {}).get(fname or ""),
+            "media": _media(fname) if fname else None,
         })
+
+
+_MIME = {"pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+
+
+def _media(name: str) -> dict[str, Any]:
+    return {"kind": "document", "name": name, "mime": _MIME.get(name.rsplit(".", 1)[-1].lower())}
 
 
 class MockTelegram(TelegramGateway):
@@ -77,6 +87,28 @@ class MockTelegram(TelegramGateway):
 
     async def send_file(self, chat_id: str, path: Path, caption: str | None = None) -> dict[str, Any]:
         row = self.db.one("SELECT id FROM files WHERE path = ?", [str(path)])
-        msg = self._store_outgoing(chat_id, caption or f"[fayl] {path.name}", row["id"] if row else None)
+        msg = self._store_outgoing(chat_id, caption, row["id"] if row else None, _media(path.name))
         self.sent.append(msg)
         return msg
+
+    def receive(self, chat_id: str, author: str, text: str | None = None,
+                media: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Kiruvchi xabarni taqlid qiladi (testlar va demo uchun)."""
+        return self.ingest({"id": new_id("m"), "chat_id": chat_id, "author": author, "out": 0, "date": now(),
+                            "text": text, "media": media})
+
+    async def download(self, message_id: str, dest_dir: Path) -> Path:
+        msg = self.db.get("messages", message_id)
+        if msg is None:
+            raise LoginError("Xabar topilmadi")
+        if msg.get("file_id"):
+            row = self.db.get("files", msg["file_id"])
+            if row:
+                return Path(row["path"])
+        name = (msg.get("media") or {}).get("name")
+        if not name:
+            raise LoginError("Xabarda fayl yo'q")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        path = dest_dir / name
+        path.write_text(f"Mock fayl: {name}\n", encoding="utf-8")
+        return path

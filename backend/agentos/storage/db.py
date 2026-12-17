@@ -14,20 +14,14 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS chats (
   id TEXT PRIMARY KEY, tg_id TEXT, title TEXT NOT NULL, type TEXT NOT NULL,
   subtitle TEXT, secret INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0,
-  indexed INTEGER NOT NULL DEFAULT 1, unread INTEGER NOT NULL DEFAULT 0, color TEXT
+  indexed INTEGER NOT NULL DEFAULT 1, unread INTEGER NOT NULL DEFAULT 0, color TEXT, pinned INTEGER
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, tg_id TEXT, author TEXT, out INTEGER NOT NULL DEFAULT 0,
-  date TEXT NOT NULL, text TEXT, reply_to TEXT, file_id TEXT
+  date TEXT NOT NULL, text TEXT, reply_to TEXT, file_id TEXT, media TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, date);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, author, content='messages', content_rowid='rowid');
-CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-  INSERT INTO messages_fts(rowid, text, author) VALUES (new.rowid, new.text, new.author);
-END;
-CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-  INSERT INTO messages_fts(messages_fts, rowid, text, author) VALUES ('delete', old.rowid, old.text, old.author);
-END;
 CREATE TABLE IF NOT EXISTS files (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL, folder TEXT NOT NULL, mime TEXT,
   size INTEGER, sha256 TEXT, source_chat TEXT, source_msg TEXT, sender TEXT, version TEXT,
@@ -75,7 +69,30 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
 """
 
-JSON_COLUMNS = {"context", "sources", "artifacts", "arguments", "trigger", "actions", "details", "data", "preview"}
+# FTS: xabar matni + ilova nomi. Triggerlar har ochilishda yangilanadi (eski bazalar uchun ham).
+_FTS_DOC = "coalesce({t}.text, '') || ' ' || coalesce(json_extract({t}.media, '$.name'), '')"
+TRIGGERS = f"""
+DROP TRIGGER IF EXISTS messages_ai;
+DROP TRIGGER IF EXISTS messages_ad;
+DROP TRIGGER IF EXISTS messages_au;
+CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, text, author) VALUES (new.rowid, {_FTS_DOC.format(t='new')}, new.author);
+END;
+CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, text, author)
+  VALUES ('delete', old.rowid, {_FTS_DOC.format(t='old')}, old.author);
+END;
+CREATE TRIGGER messages_au AFTER UPDATE OF text, media, author ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, text, author)
+  VALUES ('delete', old.rowid, {_FTS_DOC.format(t='old')}, old.author);
+  INSERT INTO messages_fts(rowid, text, author) VALUES (new.rowid, {_FTS_DOC.format(t='new')}, new.author);
+END;
+"""
+
+# Eski bazaga yangi ustunlar (oddiy migratsiya).
+MIGRATIONS = [("messages", "media", "TEXT"), ("chats", "pinned", "INTEGER")]
+
+JSON_COLUMNS = {"media", "context", "sources", "artifacts", "arguments", "trigger", "actions", "details", "data", "preview"}
 
 
 def now() -> str:
@@ -123,6 +140,11 @@ class Database:
         self._lock = threading.RLock()
         with self._lock:
             self._conn.executescript(SCHEMA)
+            for table, col, typ in MIGRATIONS:
+                cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+                if col not in cols:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+            self._conn.executescript(TRIGGERS)
 
     # --- umumiy ---------------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:

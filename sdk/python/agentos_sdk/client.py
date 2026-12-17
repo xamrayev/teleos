@@ -109,6 +109,42 @@ class Chats(_Section):
         """Foydalanuvchi nomidan xabar (UI composer kabi)."""
         return self._c._req("POST", f"/v1/chats/{chat_id}/messages", json={"text": text})
 
+    def send_file(self, chat_id: str, path: str, caption: str | None = None) -> dict[str, Any]:
+        from pathlib import Path
+
+        p = Path(path)
+        return self._c._req("POST", f"/v1/chats/{chat_id}/files", files={"file": (p.name, p.read_bytes())},
+                            data=_clean({"caption": caption}))
+
+    def read(self, chat_id: str) -> dict[str, Any]:
+        """Chatni o'qilgan deb belgilash."""
+        return self._c._req("POST", f"/v1/chats/{chat_id}/read")
+
+    def update(self, chat_id: str, indexed: bool | None = None, muted: bool | None = None) -> dict[str, Any]:
+        return self._c._req("PATCH", f"/v1/chats/{chat_id}", json=_clean({"indexed": indexed, "muted": muted}))
+
+    def download(self, message_id: str) -> dict[str, Any]:
+        """Xabar ilovasini workspace'ning Inbox/ papkasiga oladi."""
+        return self._c._req("POST", f"/v1/messages/{message_id}/download")
+
+
+class Telegram(_Section):
+    def status(self) -> dict[str, Any]:
+        return self._c._req("GET", "/v1/telegram/status")
+
+    def login_start(self, phone: str, api_id: str | None = None, api_hash: str | None = None) -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/login/start",
+                            json=_clean({"phone": phone, "api_id": api_id, "api_hash": api_hash}))
+
+    def login_code(self, code: str) -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/login/code", json={"code": code})
+
+    def login_password(self, password: str) -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/login/password", json={"password": password})
+
+    def logout(self) -> dict[str, Any]:
+        return self._c._req("POST", "/v1/telegram/logout")
+
 
 class Files(_Section):
     def list(self, folder: str | None = None, q: str | None = None, tag: str | None = None) -> list[dict[str, Any]]:
@@ -249,6 +285,7 @@ class AgentOS:
         self.runs, self.approvals, self.chats, self.files = Runs(self), Approvals(self), Chats(self), Files(self)
         self.tasks, self.rules, self.skills, self.tools = Tasks(self), Rules(self), Skills(self), Tools(self)
         self.mcp, self.providers, self.stats = MCP(self), Providers(self), Stats(self)
+        self.telegram = Telegram(self)
 
     def _req(self, method: str, path: str, **kw: Any) -> Any:
         r = self._http.request(method, path, **kw)
@@ -257,6 +294,15 @@ class AgentOS:
 
     def health(self) -> dict[str, Any]:
         return self._req("GET", "/health")
+
+    def events(self, after: int = 0) -> Iterator[Event]:
+        """Umumiy hodisalar oqimi (run, tasdiq, Telegram). Cheksiz: kerakli joyda `break` qiling."""
+        headers = {"Last-Event-ID": str(after)} if after else {}
+        with self._http.stream("GET", "/v1/events", headers=headers, timeout=None) as r:
+            if r.status_code >= 400:
+                r.read()
+                raise_for(r.status_code, _detail(r))
+            yield from parse_sse(r.iter_lines())
 
     def close(self) -> None:
         self._http.close()
@@ -284,7 +330,7 @@ class AsyncAgentOS:
             self._http.headers["Authorization"] = f"Bearer {tok}"
         for name, cls in (("runs", Runs), ("approvals", Approvals), ("chats", Chats), ("files", Files),
                           ("tasks", Tasks), ("rules", Rules), ("skills", Skills), ("tools", Tools), ("mcp", MCP),
-                          ("providers", Providers), ("stats", Stats)):
+                          ("providers", Providers), ("stats", Stats), ("telegram", Telegram)):
             setattr(self, name, _AsyncSection(self, cls))
 
     async def _req(self, method: str, path: str, **kw: Any) -> Any:
@@ -293,8 +339,17 @@ class AsyncAgentOS:
         return None if r.status_code == 204 else r.json()
 
     async def stream(self, run_id: str, after: int = 0) -> AsyncIterator[Event]:
+        async for ev in self._sse(f"/v1/runs/{run_id}/events", after):
+            yield ev
+
+    async def events(self, after: int = 0) -> AsyncIterator[Event]:
+        """Umumiy hodisalar oqimi (run, tasdiq, Telegram)."""
+        async for ev in self._sse("/v1/events", after):
+            yield ev
+
+    async def _sse(self, path: str, after: int) -> AsyncIterator[Event]:
         headers = {"Last-Event-ID": str(after)} if after else {}
-        async with self._http.stream("GET", f"/v1/runs/{run_id}/events", headers=headers, timeout=None) as r:
+        async with self._http.stream("GET", path, headers=headers, timeout=None) as r:
             if r.status_code >= 400:
                 await r.aread()
                 raise_for(r.status_code, _detail(r))

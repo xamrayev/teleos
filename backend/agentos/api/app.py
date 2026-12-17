@@ -20,6 +20,7 @@ from ..agent import RunError
 from ..app import AgentOS
 from ..llm import test_profile
 from ..storage import new_id, now
+from ..telegram import LoginError
 from ..tools import ToolContext, ToolError
 from ..workspace import FOLDERS
 
@@ -38,6 +39,25 @@ class Decision(BaseModel):
 
 class SendMessage(BaseModel):
     text: str = Field(min_length=1)
+
+
+class LoginStart(BaseModel):
+    phone: str = Field(min_length=5)
+    api_id: str | None = None
+    api_hash: str | None = None
+
+
+class LoginCode(BaseModel):
+    code: str = Field(min_length=3)
+
+
+class LoginPassword(BaseModel):
+    password: str = Field(min_length=1)
+
+
+class ChatPatch(BaseModel):
+    indexed: bool | None = None
+    muted: bool | None = None
 
 
 class TaskCreate(BaseModel):
@@ -110,9 +130,55 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
 
     D = [Depends(auth)]
 
+    def sse(events: AsyncIterator[dict[str, Any]], request: Request) -> StreamingResponse:
+        async def gen() -> AsyncIterator[bytes]:
+            yield b": ok\n\n"
+            async for ev in events:
+                if await request.is_disconnected():
+                    break
+                payload = json.dumps(ev["data"], ensure_ascii=False, default=str)
+                yield f"id: {ev['id']}\nevent: {ev['type']}\ndata: {payload}\n\n".encode()
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {"ok": True, "version": __version__, "telegram": aos.telegram.name}
+
+    @app.get("/v1/events", dependencies=D)
+    async def all_events(request: Request, last_event_id: str | None = Header(None)) -> StreamingResponse:
+        """Umumiy oqim: run, qadam, tasdiq va Telegram (message.new, chat.updated, ...) hodisalari.
+        Last-Event-ID berilsa — uzilishdan keyingi hodisalar qayta yuboriladi."""
+        raw = last_event_id or request.query_params.get("after")
+        return sse(aos.runtime.events.subscribe_all(int(raw) if raw else None), request)
+
+    # --------------------------------------------------------- telegram: kirish
+    async def _login(coro: Any) -> dict[str, Any]:
+        try:
+            return await coro
+        except LoginError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/v1/telegram/status", dependencies=D)
+    async def tg_status() -> dict[str, Any]:
+        return await aos.telegram.status()
+
+    @app.post("/v1/telegram/login/start", dependencies=D)
+    async def tg_login_start(body: LoginStart) -> dict[str, Any]:
+        return await _login(aos.telegram.login_start(body.phone, body.api_id, body.api_hash))
+
+    @app.post("/v1/telegram/login/code", dependencies=D)
+    async def tg_login_code(body: LoginCode) -> dict[str, Any]:
+        return await _login(aos.telegram.login_code(body.code))
+
+    @app.post("/v1/telegram/login/password", dependencies=D)
+    async def tg_login_password(body: LoginPassword) -> dict[str, Any]:
+        return await _login(aos.telegram.login_password(body.password))
+
+    @app.post("/v1/telegram/logout", dependencies=D)
+    async def tg_logout() -> dict[str, Any]:
+        return await _login(aos.telegram.logout())
 
     # ---------------------------------------------------------------- runlar
     @app.post("/v1/runs", dependencies=D, status_code=201)
@@ -138,16 +204,7 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
         if aos.db.get("runs", run_id) is None:
             raise nf("Run")
         after = int(last_event_id or request.query_params.get("after", 0) or 0)
-
-        async def gen() -> AsyncIterator[bytes]:
-            async for ev in aos.runtime.events.subscribe(run_id, after):
-                if await request.is_disconnected():
-                    break
-                payload = json.dumps(ev["data"], ensure_ascii=False, default=str)
-                yield f"id: {ev['id']}\nevent: {ev['type']}\ndata: {payload}\n\n".encode()
-
-        return StreamingResponse(gen(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return sse(aos.runtime.events.subscribe(run_id, after), request)
 
     for action in ("pause", "resume"):
         def make(action: str = action):
@@ -207,15 +264,66 @@ def create_app(aos: AgentOS, token: str | None) -> FastAPI:
             raise nf("Chat")
         return aos.telegram.messages(chat_id, limit, before)
 
-    @app.post("/v1/chats/{chat_id}/messages", dependencies=D, status_code=201)
-    async def user_send(chat_id: str, body: SendMessage) -> dict[str, Any]:
-        """Foydalanuvchining o'zi yozgan xabari (UI composer) — tasdiq kerak emas."""
+    def _writable_chat(chat_id: str) -> dict[str, Any]:
         chat = aos.telegram.get_chat(chat_id)
         if chat is None:
             raise nf("Chat")
         if chat["type"] == "channel":
             raise HTTPException(403, "Kanalga yozib bo'lmaydi")
-        return await aos.telegram.send_message(chat_id, body.text)
+        return chat
+
+    @app.post("/v1/chats/{chat_id}/messages", dependencies=D, status_code=201)
+    async def user_send(chat_id: str, body: SendMessage) -> dict[str, Any]:
+        """Foydalanuvchining o'zi yozgan xabari (UI composer) — tasdiq kerak emas."""
+        _writable_chat(chat_id)
+        try:
+            return await aos.telegram.send_message(chat_id, body.text)
+        except LoginError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/v1/chats/{chat_id}/files", dependencies=D, status_code=201)
+    async def user_send_file(chat_id: str, file: UploadFile = File(...), caption: str | None = Form(None)) -> dict[str, Any]:
+        """Foydalanuvchi yuborgan fayl: avval workspace'ga (Documents/), keyin chatga."""
+        _writable_chat(chat_id)
+        tmp = Path(tempfile.mkdtemp()) / Path(file.filename or "fayl").name
+        with tmp.open("wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+        row = aos.workspace.add(tmp, "Documents", sender="Siz", source_chat=chat_id, move=True)
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+        try:
+            msg = await aos.telegram.send_file(chat_id, Path(row["path"]), caption or None)
+        except LoginError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        aos.db.audit("user", "send_file", row["name"], {"chat": chat_id})
+        return msg
+
+    @app.post("/v1/chats/{chat_id}/read", dependencies=D)
+    async def mark_read(chat_id: str) -> dict[str, Any]:
+        chat = await aos.telegram.mark_read(chat_id)
+        if chat is None:
+            raise nf("Chat")
+        return chat
+
+    @app.patch("/v1/chats/{chat_id}", dependencies=D)
+    def patch_chat(chat_id: str, body: ChatPatch) -> dict[str, Any]:
+        """Chatni indeksdan chiqarish (agent ko'rmaydi) yoki ovozsiz qilish."""
+        if aos.telegram.get_chat(chat_id) is None:
+            raise nf("Chat")
+        aos.db.update("chats", chat_id, body.model_dump(exclude_none=True))
+        aos.db.audit("user", "update_chat", chat_id, body.model_dump(exclude_none=True))
+        chat = aos.telegram.get_chat(chat_id) or {}
+        aos.telegram.emit("chat.updated", {"chat": chat})
+        return chat
+
+    @app.post("/v1/messages/{message_id}/download", dependencies=D)
+    async def download_attachment(message_id: str) -> dict[str, Any]:
+        """Xabar ilovasini workspace'ning Inbox/ papkasiga oladi va fayl qatorini qaytaradi."""
+        try:
+            return await aos.fetch_attachment(message_id)
+        except KeyError:
+            raise nf("Xabar") from None
+        except LoginError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     # -------------------------------------------------------------- workspace
     @app.get("/v1/files", dependencies=D)

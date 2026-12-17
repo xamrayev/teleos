@@ -17,7 +17,7 @@ Foydalanuvchi natijani oddiy so'z bilan aytadi, agent esa yo'lni o'zi tanlaydi. 
 ## Repozitoriy tuzilmasi
 
 ```
-apps/desktop/     React + TypeScript interfeys (keyin Tauri 2 qobig'i)
+apps/desktop/     Desktop ilova: React + TypeScript interfeys, Tauri 2 qobig'i (src-tauri/)
 backend/          Python: agent runtime, LLM shlyuzi, tool'lar, skills, MCP, API
 skills/           Tayyor skill'lar (SKILL.md)
 sdk/python/       Python SDK
@@ -39,18 +39,23 @@ agentos run "Yuklama shabloni qayerda?"          # namunaviy (mock) Telegram ma'
 agentos serve                                     # REST + SSE API: http://127.0.0.1:8710/docs
 agentos mcp serve                                 # MCP server (Claude Desktop, Cursor...)
 pytest                                            # testlar
+
+# Desktop ilova (Rust va Node kerak): backend'ni o'zi ishga tushiradi, Telegram'ga kirishni so'raydi
+cd apps/desktop && npm install && npm run tauri dev
 ```
 
 ## Holat
 
-V0.1–V0.2 tayyor:
-- backend: agent runtime, 24 ta tool, tasdiq va checkpoint;
-- API va CLI;
+Tayyor:
+- backend: agent runtime, 25 ta tool, tasdiq va checkpoint;
+- API (REST + umumiy SSE oqimi) va CLI;
 - 9 ta skill;
 - MCP client va server;
-- Python va TypeScript SDK.
+- Python va TypeScript SDK;
+- desktop ilova: Telegram'ga ilovaning o'zidan kirish (telefon → kod → 2FA), chatlar va xabarlar real vaqtda,
+  fayllarni yuklab olish va yuborish, agent paneli haqiqiy run, tasdiq va manbalar bilan; Tauri qobig'i.
 
-Interfeys (`apps/desktop`) hozircha namunaviy ma'lumotlarda ishlaydi. Uning backend'ga ulanishi keyingi bosqichda. Batafsil: [docs/12-yol-xaritasi.md](docs/12-yol-xaritasi.md).
+Telethon orqali haqiqiy akkaunt bilan ishlash hali amalda sinalmagan. Batafsil: [docs/12-yol-xaritasi.md](docs/12-yol-xaritasi.md).
 
 Tayyor ochiq manbali loyihalar ishlatiladi: openai-agents, mcp, Telethon, markitdown, docxtpl va boshqalar. Ro'yxat va litsenziyalar: [docs/14-ochiq-manbali-komponentlar.md](docs/14-ochiq-manbali-komponentlar.md).
 

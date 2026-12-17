@@ -1,5 +1,5 @@
 /** Telegram Agent OS TypeScript SDK (docs/08-sdk.md). Brauzer, Tauri va Node 18+ da ishlaydi. */
-import type { AgentEvent, Approval, Chat, FileRow, Message, Mode, Rule, Run, SkillInfo, Task, ToolInfo } from './types.js';
+import type { AgentEvent, Approval, Chat, FileRow, Message, Mode, Rule, Run, SkillInfo, Task, TelegramStatus, ToolInfo } from './types.js';
 
 export * from './types.js';
 
@@ -84,6 +84,25 @@ export class AgentOS {
 
   health() { return this.request<{ ok: boolean; version: string; telegram: string }>('GET', '/health'); }
 
+  /** Umumiy hodisalar oqimi: run, tasdiq va Telegram hodisalari. `after` — oxirgi olingan hodisa id si. */
+  async *events(opts: { after?: number; signal?: AbortSignal } = {}): AsyncGenerator<AgentEvent> {
+    const r = await this.f(`${this.baseUrl}/v1/events`, {
+      headers: this.headers(opts.after ? { 'Last-Event-ID': String(opts.after) } : undefined), signal: opts.signal,
+    });
+    if (!r.ok || !r.body) throw toError(r.status, await r.text());
+    yield* parseSSE(r.body);
+  }
+
+  telegram = {
+    status: () => this.request<TelegramStatus>('GET', '/v1/telegram/status'),
+    /** api_id/api_hash faqat birinchi kirishda kerak (my.telegram.org). */
+    loginStart: (phone: string, creds: { apiId?: string; apiHash?: string } = {}) =>
+      this.request<TelegramStatus>('POST', '/v1/telegram/login/start', { json: { phone, api_id: creds.apiId, api_hash: creds.apiHash } }),
+    loginCode: (code: string) => this.request<TelegramStatus>('POST', '/v1/telegram/login/code', { json: { code } }),
+    loginPassword: (password: string) => this.request<TelegramStatus>('POST', '/v1/telegram/login/password', { json: { password } }),
+    logout: () => this.request<TelegramStatus>('POST', '/v1/telegram/logout'),
+  };
+
   runs = {
     create: (prompt: string, opts: { mode?: Mode; context?: string[]; profile?: string } = {}) =>
       this.request<Run>('POST', '/v1/runs', { json: { prompt, mode: opts.mode ?? 'work', context: opts.context ?? [], profile: opts.profile } }),
@@ -126,6 +145,16 @@ export class AgentOS {
     get: (id: string) => this.request<Chat>('GET', `/v1/chats/${id}`),
     messages: (id: string, q: { limit?: number; before?: string } = {}) => this.request<Message[]>('GET', `/v1/chats/${id}/messages`, { query: q }),
     send: (id: string, text: string) => this.request<Message>('POST', `/v1/chats/${id}/messages`, { json: { text } }),
+    sendFile: (id: string, file: Blob, name: string, caption?: string) => {
+      const fd = new FormData();
+      fd.append('file', file, name);
+      if (caption) fd.append('caption', caption);
+      return this.request<Message>('POST', `/v1/chats/${id}/files`, { body: fd });
+    },
+    read: (id: string) => this.request<Chat>('POST', `/v1/chats/${id}/read`),
+    update: (id: string, patch: { indexed?: boolean; muted?: boolean }) => this.request<Chat>('PATCH', `/v1/chats/${id}`, { json: patch }),
+    /** Xabar ilovasini workspace'ning Inbox/ papkasiga oladi. */
+    download: (messageId: string) => this.request<FileRow>('POST', `/v1/messages/${encodeURIComponent(messageId)}/download`),
   };
 
   files = {

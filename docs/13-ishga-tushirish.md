@@ -52,13 +52,57 @@ cd backend && pytest
 
 Testlar haqiqiy LLM'ga murojaat qilmaydi. `tests/fakes.py` dagi `FakeModel` oldindan yozilgan javoblarni (tool chaqiruvlari ham) qaytaradi.
 
-## Desktop
+## Desktop ilova
+
+Alohida dastur: o'z interfeysimiz (React) + Tauri 2 qobig'i + Python backend. Telegram'ga Telethon orqali ulanadi.
+
+### Talablar
+- Node.js 20+, Rust (stable);
+- Linux uchun: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`
+  (Windows va macOS'da qo'shimcha narsa kerak emas, qarang: https://v2.tauri.app/start/prerequisites/);
+- backend o'rnatilgan va `agentos` buyrug'i `PATH` da bo'lishi (yuqoridagi «Backend» bo'limi).
+
+### Ishga tushirish
 
 ```bash
 cd apps/desktop
 npm install
-npm run dev        # http://localhost:5173
+npm run tauri dev       # oynani ochadi; backend'ni o'zi ishga tushiradi
 ```
+
+Qobiq nima qiladi:
+1. `agentos serve` ni bo'sh portda, har safar yangi token bilan ishga tushiradi;
+2. backend tayyor bo'lgach oynani ochadi va unga manzil + tokenni beradi;
+3. oyna yopilganda backend'ni to'xtatadi.
+
+Birinchi ochilishda **Telegram'ga kirish** oynasi chiqadi: telefon → kod → (bo'lsa) bulutli parol.
+Birinchi marta `api_id` va `api_hash` ham so'raladi — ularni https://my.telegram.org → *API development tools* dan olasiz.
+Ular faqat shu kompyuterda, `~/.agentos/telegram/credentials.json` da saqlanadi.
+
+Muhit o'zgaruvchilari:
+
+| O'zgaruvchi | Ma'nosi |
+|---|---|
+| `AGENTOS_TELEGRAM_ADAPTER=mock` | demo ma'lumotlar bilan (akkauntsiz) ishlash |
+| `AGENTOS_BIN` | `agentos` buyrug'ining to'liq yo'li (masalan, `backend/.venv/bin/agentos`) |
+| `AGENTOS_URL` + `AGENTOS_TOKEN` | backend'ni ishga tushirmasdan, allaqachon ishlab turganiga ulanish |
+| `AGENTOS_LLM_BASE_URL`, `AGENTOS_LLM_MODEL`, `AGENTOS_LLM_API_KEY` | model (backend'ga o'tadi) |
+
+### Brauzerda ishlab chiqish (Tauri'siz)
+
+```bash
+agentos serve                           # alohida terminalda
+cd apps/desktop && npm run dev          # http://localhost:1420
+```
+Brauzer ulanish oynasini ko'rsatadi: manzil va token (`~/.agentos/token`). Yoki `http://localhost:1420/?token=<token>`.
+
+### O'rnatma paket
+
+```bash
+npm run tauri build
+```
+Hozircha paket backend'ni ichiga olmaydi: kompyuterda `agentos` o'rnatilgan bo'lishi kerak.
+Backend'ni bitta faylga yig'ib (PyInstaller) `externalBin` sifatida qo'shish — V1.0 rejasida.
 
 ## SDK
 

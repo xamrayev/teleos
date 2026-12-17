@@ -39,6 +39,9 @@ class AgentOS:
         self.mcp = MCPHost(settings, self.registry)
         self.models = ModelFactory(settings)
         self.runtime = Runtime(self, model_provider or self.models.model)
+        self.telegram.on_event = lambda type_, data: self.runtime.events.emit("_tg", type_, data)
+        if hasattr(self.telegram, "on_media"):
+            self.telegram.on_media = self.fetch_attachment  # type: ignore[attr-defined]
         self._direct_approvals: dict[str, asyncio.Future[bool]] = {}
         if seed_demo if seed_demo is not None else isinstance(self.telegram, MockTelegram):
             self.seed_demo()
@@ -53,10 +56,15 @@ class AgentOS:
         if tg.adapter == "telethon":
             from .telegram.telethon_adapter import TelethonTelegram
 
-            if not (tg.api_id and tg.api_hash):
-                raise RuntimeError("telegram.api_id va telegram.api_hash kerak (my.telegram.org)")
-            return TelethonTelegram(self.db, tg.api_id, tg.api_hash, self.settings.home / "telegram")
+            # api_id/api_hash bo'lmasa ham ishga tushadi: ilovadagi kirish oynasi ularni so'raydi.
+            return TelethonTelegram(self.db, tg.api_id, tg.api_hash, self.settings.home / "telegram",
+                                    sync_dialogs=tg.sync_dialogs, sync_messages=tg.sync_messages,
+                                    auto_download_mb=tg.auto_download_mb)
         return MockTelegram(self.db)
+
+    async def fetch_attachment(self, message_id: str) -> dict[str, Any]:
+        """Xabar ilovasini workspace'ning Inbox/ papkasiga yuklab oladi (bir marta)."""
+        return await self.telegram.fetch_to_workspace(self.workspace, message_id)
 
     def seed_demo(self) -> None:
         from .telegram.mock import seed

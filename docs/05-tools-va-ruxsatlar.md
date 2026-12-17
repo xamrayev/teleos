@@ -45,6 +45,7 @@ Dekorator funksiya imzosi va docstring'dan JSON sxemani avtomatik yasaydi. `ctx`
 | `read_messages` | read | Chatdagi oxirgi xabarlar |
 | `search_messages` | read | Matn qidiruv (FTS5 / vektor) |
 | `list_chat_files` | read | Chatdagi fayllar |
+| `download_attachment` | prepare | Xabar ilovasini workspace'ning `Inbox/` papkasiga olish |
 | `draft_message` | prepare | Composer uchun qoralama |
 | `send_message` | external | Xabar yuborish |
 | `send_file` | external | Fayl yuborish |

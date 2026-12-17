@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import asyncio
 import json
 import shutil
@@ -46,6 +47,34 @@ def cmd_init(args: argparse.Namespace) -> None:
           "so'ng `agentos serve`.")
 
 
+def _parent_alive(pid: int) -> bool:
+    if sys.platform == "win32":  # pragma: no cover
+        import ctypes
+
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = k32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return False
+        try:
+            return k32.WaitForSingleObject(handle, 0) != 0  # 0 = jarayon tugagan
+        finally:
+            k32.CloseHandle(handle)
+    return os.getppid() == pid
+
+
+def _exit_with_parent(pid: int) -> None:
+    """Desktop qobig'i qulasa yoki majburan yopilsa ham backend yetim qolmasin."""
+    import threading
+    import time
+
+    def watch() -> None:
+        while _parent_alive(pid):
+            time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
 def cmd_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
@@ -53,11 +82,14 @@ def cmd_serve(args: argparse.Namespace) -> None:
     from .app import ensure_token
 
     aos = _aos(args)
-    token = None if args.no_auth else ensure_token(aos.settings.home)
+    # Desktop qobig'i (Tauri) har ishga tushishda yangi token beradi: AGENTOS_TOKEN.
+    token = None if args.no_auth else (os.environ.get("AGENTOS_TOKEN") or ensure_token(aos.settings.home))
     host = args.host or aos.settings.server.host
     port = args.port or aos.settings.server.port
     if host not in ("127.0.0.1", "localhost") and token is None:
         sys.exit("Tashqi manzilda tokensiz ishga tushirish taqiqlangan")
+    if parent := os.environ.get("AGENTOS_PARENT_PID"):
+        _exit_with_parent(int(parent))
     print(f"Agent OS: http://{host}:{port}  (OpenAPI: /docs)  token: {aos.settings.home / 'token'}")
     uvicorn.run(create_app(aos, token), host=host, port=port, log_level="info")
 

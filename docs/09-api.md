@@ -22,12 +22,34 @@ Standart manzil: `http://127.0.0.1:8710`.
 | GET | `/v1/approvals?status=pending` |
 | POST | `/v1/approvals/{id}/approve` · `/reject` — ixtiyoriy `{note}` |
 
-### Telegram
+### Telegram: kirish
+Ilova o'zidan kiradi (Telethon adapteri). Mock adapterda holat doim `ready`.
+
 | Metod | Yo'l |
 |---|---|
-| GET | `/v1/chats` · `/v1/chats/{id}` |
+| GET | `/v1/telegram/status` → `{adapter, state, user, phone?, has_credentials}` |
+| POST | `/v1/telegram/login/start` `{phone, api_id?, api_hash?}` — kod yuboriladi. api_id/api_hash faqat birinchi marta (my.telegram.org) |
+| POST | `/v1/telegram/login/code` `{code}` → `ready` yoki `need_password` |
+| POST | `/v1/telegram/login/password` `{password}` — ikki bosqichli tekshiruv |
+| POST | `/v1/telegram/logout` |
+
+`state`: `need_credentials` → `logged_out` → `code_sent` → (`need_password`) → `ready`. Tarmoq yo'q bo'lsa — `offline` (+ `error`).
+Xato bo'lsa (noto'g'ri kod, parol, raqam, juda ko'p urinish) — `400` va o'zbekcha `detail`.
+
+### Telegram: chatlar va xabarlar
+| Metod | Yo'l |
+|---|---|
+| GET | `/v1/chats` — oxirgi xabar (`last`) bilan, eng yangi suhbat tepada (qadalganlar birinchi) |
+| GET | `/v1/chats/{id}` |
+| PATCH | `/v1/chats/{id}` `{indexed?, muted?}` — `indexed: false` chatni agentdan yashiradi |
+| POST | `/v1/chats/{id}/read` — o'qilgan deb belgilash (Telegram'ga ham yuboriladi) |
 | GET | `/v1/chats/{id}/messages?limit=&before=` |
-| POST | `/v1/chats/{id}/messages` — foydalanuvchining o'zi yuborishi (UI composer) |
+| POST | `/v1/chats/{id}/messages` `{text}` — foydalanuvchining o'zi yuborishi (UI composer), tasdiq kerak emas |
+| POST | `/v1/chats/{id}/files` (multipart `file`, `caption?`) — fayl avval `Documents/` ga, keyin chatga |
+| POST | `/v1/messages/{message_id}/download` — ilovani workspace'ning `Inbox/` papkasiga oladi, fayl qatorini qaytaradi |
+
+Hujjatlar `telegram.auto_download_mb` (standart 20 MB) gacha bo'lsa, kelishi bilan `Inbox/` ga avtomatik tushadi.
+Maxfiy va indeksdan chiqarilgan chatlardan avtomatik yuklab olinmaydi.
 
 ### Workspace
 | Metod | Yo'l |
@@ -59,9 +81,14 @@ Standart manzil: `http://127.0.0.1:8710`.
 
 ## SSE hodisalari
 
+Ikki oqim bor:
+- `GET /v1/runs/{id}/events` — bitta run hodisalari (avval tarix, keyin jonli; run tugaganda yopiladi);
+- `GET /v1/events` — **umumiy oqim**: barcha run, tasdiq va Telegram hodisalari. Interfeys shu bittasini tinglaydi.
+  `Last-Event-ID` berilmasa faqat yangi hodisalar keladi.
+
 ```
 event: step.finished
-data: {"run_id":"r_1","step":{"id":"s_3","kind":"tool","tool":"read_document","title":"Hujjat o'qildi","status":"done"}}
+data: {"run_id":"r_1","step":{"id":"s_3","kind":"tool","tool":"read_document","title":"read_document","status":"done"}}
 ```
 
 | Hodisa | `data` |
@@ -73,6 +100,14 @@ data: {"run_id":"r_1","step":{"id":"s_3","kind":"tool","tool":"read_document","t
 | `approval.requested` | `{id, run_id, tool, arguments, preview}` |
 | `approval.resolved` | `{id, decision}` |
 | `run.finished` | `{run_id, status, output, sources, artifacts}` |
+| `message.new` | `{message, chat}` — yangi kiruvchi yoki chiquvchi xabar |
+| `message.updated` | `{message}` — masalan, ilova yuklab olindi |
+| `chat.updated` | `{chat}` — o'qilmaganlar soni, indekslash va h.k. |
+| `chats.synced` | `{count}` — Telegram'dan chatlar ro'yxati sinxronlandi |
+| `file.added` | `{file}` — workspace'ga yangi fayl |
+| `telegram.status` | `{adapter, state, user}` — kirish/chiqish |
+
+Maxfiy chat xabarlari umumiy oqimga matni bilan chiqmaydi (faqat `chat.updated`).
 
 Ulanish uzilsa, `Last-Event-ID` sarlavhasi bilan qayta ulanib, qolgan hodisalarni olish mumkin.
 
@@ -91,4 +126,15 @@ Ulanish uzilsa, `Last-Event-ID` sarlavhasi bilan qayta ulanib, qolgan hodisalarn
 
 // Source
 { "chat_id": "kafedra", "message_id": "m_12", "author": "Rahimova", "date": "...", "snippet": "..." }
+
+// Chat
+{ "id": "kafedra", "title": "Kafedra — umumiy", "type": "personal|group|channel", "subtitle": "24 a'zo",
+  "secret": 0, "muted": 0, "indexed": 1, "pinned": 0, "unread": 2, "color": "#e17076",
+  "last": { "id": "m_9", "text": "...", "date": "...", "out": 0, "author": "Rahimova D.", "media": null } }
+
+// Message
+{ "id": "m_9", "chat_id": "kafedra", "author": "Rahimova D.", "out": 0, "date": "...", "text": "Shablon",
+  "file_id": "f_3",
+  "media": { "kind": "document|photo|video|audio|voice|sticker|other", "name": "Shablon.docx", "size": 48000,
+             "mime": "...", "downloaded": true, "file_id": "f_3", "folder": "Inbox" } }
 ```

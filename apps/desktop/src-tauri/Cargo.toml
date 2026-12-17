@@ -1,0 +1,19 @@
+[package]
+name = "telegram-agent-os"
+version = "0.1.0"
+description = "Telegram Agent OS — AI agentli Telegram ish joyi"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "agentos_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

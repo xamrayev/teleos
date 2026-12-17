@@ -17,6 +17,10 @@ dependencies = [
   "mcp>=2.0",
   "python-docx>=1.1",
   "openpyxl>=3.1",
+  "openai-agents>=0.27",
+  "markitdown[docx,xlsx,pdf]>=0.1",
+  "docxtpl>=0.20",
+  "apscheduler>=3.11",
 ]
 
 [project.optional-dependencies]

@@ -16,6 +16,11 @@ def _msg_out(ctx: ToolContext, m: dict[str, Any], chat_title: str | None = None)
            "outgoing": bool(m.get("out")), "date": m.get("date"), "text": m.get("text")}
     if m.get("file_id"):
         out["file_id"] = m["file_id"]
+    if m.get("media"):
+        media = m["media"]
+        out["attachment"] = {k: media.get(k) for k in ("kind", "name", "size") if media.get(k) is not None}
+        if not m.get("file_id"):
+            out["attachment"]["hint"] = "download_attachment bilan workspace'ga oling"
     return out
 
 
@@ -64,6 +69,21 @@ def list_chat_files(ctx: ToolContext, chat_id: str) -> list[dict[str, Any]]:
     rows = ctx.db.all("SELECT * FROM files WHERE source_chat = ? ORDER BY created_at DESC", [chat_id])
     return [{"file_id": r["id"], "name": r["name"], "folder": r["folder"], "version": r["version"],
              "sender": r["sender"]} for r in rows]
+
+
+@tool(Permission.PREPARE, tags=["telegram", "files"])
+async def download_attachment(ctx: ToolContext, message_id: str) -> dict[str, Any]:
+    """Xabardagi ilovani (hujjat, rasm) workspace'ning Inbox/ papkasiga yuklab oladi va file_id qaytaradi."""
+    msg = ctx.db.get("messages", message_id)
+    if msg is None:
+        raise ToolError(f"Xabar topilmadi: {message_id}")
+    _check_chat(ctx, msg["chat_id"])
+    try:
+        row = await ctx.telegram.fetch_to_workspace(ctx.workspace, message_id)
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Yuklab bo'lmadi: {exc}") from exc
+    ctx.add_source(chat_id=msg["chat_id"], message_id=message_id, file_id=row["id"], file_name=row["name"])
+    return {"file_id": row["id"], "name": row["name"], "folder": row["folder"], "size": row["size"]}
 
 
 @tool(Permission.PREPARE, tags=["telegram"])

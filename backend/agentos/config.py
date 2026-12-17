@@ -83,6 +83,9 @@ class TelegramConfig(BaseModel):
     adapter: Literal["mock", "telethon"] = "mock"
     api_id: str | None = None
     api_hash: str | None = None
+    sync_dialogs: int = 100          # ishga tushganda nechta chat sinxronlanadi
+    sync_messages: int = 200         # har bir chatdan nechta oxirgi xabar
+    auto_download_mb: float = 20     # shu hajmgacha hujjatlar avtomatik Inbox/ ga tushadi (0 — o'chiq)
 
 
 class SkillsConfig(BaseModel):
@@ -148,6 +151,10 @@ def load_settings(path: str | Path | None = None, home: str | Path | None = None
     raw = expand_env(raw)
     raw.setdefault("home", str(home_dir))
     raw.setdefault("workspace", {}).setdefault("path", str(home_dir / "workspace"))
+
+    # Desktop qobig'i Telegram adapterini shu o'zgaruvchi bilan tanlaydi (mock — demo rejim).
+    if adapter := os.environ.get("AGENTOS_TELEGRAM_ADAPTER"):
+        raw.setdefault("telegram", {})["adapter"] = adapter
 
     # Tezkor sozlash: AGENTOS_LLM_* bitta `main` profilini yaratadi/ustidan yozadi.
     base = os.environ.get("AGENTOS_LLM_BASE_URL")
